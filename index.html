@@ -70,8 +70,14 @@ input[type=file]{display:none}
 #errorBox{display:none;background:#3a1a20;border:1px solid #7a2b3a;color:#ffb3c0;border-radius:10px;padding:12px;white-space:pre-wrap;word-break:break-all;font-size:13px;margin-top:10px;max-height:240px;overflow:auto}
 #resultBox{display:none}
 #resultVideo{width:100%;border-radius:12px;background:#000}
-#sfxPanel{display:none;margin-top:12px;padding:12px;border:1px solid #444;border-radius:12px}
 #sfxPanel label{display:block;margin:10px 0 4px}
+#sfxPanel audio{width:100%;margin:6px 0}
+#sfxStatusBox{display:none;margin-top:10px}
+#sfxStatus{white-space:pre-wrap;word-break:break-word}
+.chipRow{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.chip{padding:7px 10px;font-size:13px;border-radius:99px}
+#resultBox .row{flex-wrap:wrap}
+#resultBox .row>*{min-width:140px}
 #continuationNote{display:none;margin-top:10px;padding:10px 12px;border:1px solid var(--accent2);border-radius:10px;background:var(--card2);font-size:13px}
 #sfxPanel input[type=range]{width:100%}
 #voiceSection audio{width:100%;margin:6px 0}
@@ -276,7 +282,7 @@ input[type=file]{display:none}
   <div class="row">
     <a id="downloadLink" download="wan-video.mp4" style="flex:1"><button style="width:100%">⬇ ダウンロード</button></a>
     <button id="hiresBtn" style="flex:1">⬆ 同じ設定で高解像度再生成</button>
-    <button id="resultSfxBtn" style="flex:1">🔊 効果音をつける</button>
+    <button id="resultSfxBtn" style="flex:1">🔊 効果音を自動生成</button>
     <button id="resultVoiceBtn" style="flex:1">🎙 声をつける</button>
   </div>
   <div class="row" style="margin-top:8px">
@@ -289,27 +295,55 @@ input[type=file]{display:none}
 
 
 <section id="sfxPanel">
-  <h2>🔊 効果音をつける</h2>
-  <p class="note" id="sfxTargetInfo"></p>
-  <label>効果音ファイル（mp3 / wav / m4a など）</label>
-  <label class="uploadBtn" for="sfxFile" id="sfxFileLabel">🔊 効果音ファイルを選ぶ</label>
-  <input type="file" id="sfxFile">
-  <p class="note" id="sfxFileInfo"></p>
+  <h2>🔊 効果音を自動生成（MMAudio）</h2>
+  <p class="note">対象の動画をRunPodへ送信し、映像に合った効果音を自動生成してこの端末内で合成します。生成中は画面を閉じたり他のアプリに切り替えても大丈夫です。戻ってくれば続きから確認できます（動画生成・声クローンとは別々に進みます）。5分で自動キャンセルします。合成は動画の長さだけリアルタイムでかかるため、合成中はこの画面を開いたままにしてください。</p>
+  <label>対象の動画（生成結果または履歴）</label>
+  <select id="sfxTargetSelect"><option value="">対象の動画を選んでください</option></select>
+  <p class="note" id="sfxTargetInfo">生成結果や履歴の「🔊 効果音を自動生成」ボタンからも対象を選べます。</p>
+  <p class="note" id="sfxDurationInfo">長さ：対象の動画を選ぶと自動で取得します。</p>
+  <label>効果音プロンプト（英語）</label>
+  <textarea id="sfxPrompt" placeholder="例：wet squelching sounds, fabric rustling, soft breathing"></textarea>
+  <div class="chipRow" id="sfxPresetChips">
+    <button type="button" class="chip" data-sfx-prompt="wet squelching sounds">wet squelching sounds</button>
+    <button type="button" class="chip" data-sfx-prompt="fabric rustling">fabric rustling</button>
+    <button type="button" class="chip" data-sfx-prompt="soft breathing">soft breathing</button>
+    <button type="button" class="chip" data-sfx-prompt="skin slapping sounds">skin slapping sounds</button>
+    <button type="button" class="chip" data-sfx-prompt="bed creaking">bed creaking</button>
+  </div>
+  <p class="note">プリセットはタップするたびにプロンプトへ追加されます（複数可）。追加後に自由に編集できます。</p>
+  <label>ネガティブプロンプト（任意・英語）</label>
+  <textarea id="sfxNegativePrompt" style="min-height:44px">voice, speech, music</textarea>
+  <label>シード（空欄＝ランダム）</label>
+  <div class="row">
+    <input type="number" id="sfxSeed" placeholder="ランダム">
+    <button type="button" class="btn-small" id="sfxSeedRandom" style="flex:0 0 auto">🎲</button>
+  </div>
   <label>音量 <span id="sfxVolVal">80%</span></label>
   <input type="range" id="sfxVolume" min="0" max="150" value="80">
   <label>開始タイミング（動画開始から何秒後）</label>
   <input type="number" id="sfxOffset" min="0" step="0.1" value="0">
-  <label><input type="checkbox" id="sfxLoop"> ループ再生する</label>
-  <label><input type="checkbox" id="sfxFade" checked> 最後にフェードアウトする</label>
-  <p class="note">合成は動画の長さだけリアルタイムでかかります（5秒動画なら約5秒）。合成中はこの画面を開いたままにしてください。音はこの端末内だけで処理されます。</p>
+  <button class="btn-primary" id="sfxGenerateBtn" style="margin-top:10px">▶ 効果音を自動生成する</button>
+  <div id="sfxStatusBox">
+    <p id="sfxStatusText" style="margin:12px 0 0;font-weight:700"></p>
+    <div class="progress"><div id="sfxProgressBar"></div></div>
+    <div class="stats">
+      <div><div class="v" id="sfxElapsedVal">0:00</div><div class="k">経過</div></div>
+      <div><div class="v" id="sfxRemainVal">—</div><div class="k">自動停止まで</div></div>
+    </div>
+    <button class="btn-danger" id="sfxCancelBtn" style="width:100%;margin-top:10px">■ キャンセル</button>
+  </div>
   <p class="note" id="sfxStatus"></p>
-  <div class="row">
-    <button id="sfxMergeBtn" style="flex:1">合成する</button>
-    <button id="sfxCancelBtn" style="flex:0 0 auto">閉じる</button>
+  <div id="sfxAudioResult" style="display:none;margin-top:12px">
+    <label>生成した効果音</label>
+    <audio id="sfxAudioPlayer" controls></audio>
+    <p class="note" id="sfxAudioInfo"></p>
+    <a id="sfxAudioDownload" download="mmaudio-sfx.wav"><button style="width:100%">⬇ wavをダウンロード</button></a>
+    <button id="sfxRetryMergeBtn" style="width:100%;margin-top:8px;display:none">選択中の動画に効果音を合成する</button>
   </div>
   <div id="sfxResult" style="display:none;margin-top:12px">
+    <label>🔊 効果音付き動画</label>
     <video id="sfxResultVideo" controls playsinline loop style="width:100%;border-radius:12px;background:#000"></video>
-    <a id="sfxDownload" download="wan-video-sfx.mp4"><button style="width:100%;margin-top:8px">⬇ 音付き動画をダウンロード</button></a>
+    <a id="sfxDownload" download="wan-video-sfx-auto.mp4"><button style="width:100%;margin-top:8px">⬇ 効果音付き動画をダウンロード</button></a>
   </div>
 </section>
 
@@ -884,7 +918,7 @@ function resumeActiveJob(){
   renderQueue(); updateQueueStatusBox(); processQueue(); pollQueueJobs();
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible"){ resumeActiveJob(); resumeActiveVoiceJob(); }
+  if (document.visibilityState === "visible"){ resumeActiveJob(); resumeActiveVoiceJob(); resumeActiveSfxJob(); }
 });
 
 function queueSummaryText(item){
@@ -1058,7 +1092,7 @@ function updateQueueStatusBox(){
   if (!active.length && !waiting.length){
     box.style.display = "none";
     clearInterval(queueTickTimer); queueTickTimer = null;
-    if (!voiceJob) releaseWakeLock();
+    if (!voiceJob && !sfxJob) releaseWakeLock();
     return;
   }
   box.style.display = "block";
@@ -1344,6 +1378,7 @@ async function finishQueueItem(item, data){
     id: savedId, date: new Date(item.completedAt).toISOString(), blob: videoBlob,
     settings: item.settings, thumb: item.thumb
   });
+  updateSfxTargetOptions();
   const wasContinuation = !!(item.meta && (item.meta.isContinuation || item.meta.continuationSourceId));
   if (wasContinuation && ((item.meta.continuationSourceId !== null && item.meta.continuationSourceId !== undefined) || item.continuationPrevBlob)){
     lastConcat = {
@@ -1416,7 +1451,19 @@ const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "input
 let idbPromise = null;
 const activeVideoUrls = new Map();
 let lastResultBlob = null;
-let sfxTarget = null; // {blob, rec} 合成対象 // id -> object URL（再生中のみ保持し、閉じたら解放）
+// 効果音自動生成（MMAudio）用。動画・声ジョブとは独立し、復帰用に
+// localStorage activeSfxJob を使う。生成済みwavは合成完了までIndexedDBに保持する。
+let sfxTargetOverride = null; // {blob, rec} 履歴IDが無い対象（生成結果のみ等）
+let sfxPreferredTargetValue = null; // 復帰・入口ボタンで優先する対象選択値
+let sfxSuppressDefaultTarget = false; // 復元できない対象の代わりに別動画を自動選択しない
+let sfxTargetDuration = null, sfxTargetInfoToken = 0;
+let sfxJob = null, sfxJobEndpoint = null, sfxPollTimer = null, sfxTickTimer = null, sfxJobStart = 0;
+let sfxPollInFlight = false, sfxDeadlineCheckDone = true;
+let sfxSubmitting = false, sfxCancelRequested = false;
+let sfxJobTarget = null; // {blob, rec, targetId, targetKind} 送信時点の対象（同一セッション用）
+let sfxPendingAudio = null; // {blob, prompt, targetId, targetKind, volume, offset, seed, date} 未合成の生成済み効果音
+let sfxAudioUrl = null;
+const SFX_AUTO_CANCEL_MIN = 5;
 // 声クローン用（動画ジョブとは独立。復帰用にlocalStorage activeVoiceJobを使う）
 let voiceRef = null;       // {blob, name, duration} 参照音声
 let voiceResult = null;    // {blob, sampleRate, text, date} 生成した声
@@ -1596,7 +1643,7 @@ function revokeVideoUrl(id){
   if (url){ URL.revokeObjectURL(url); activeVideoUrls.delete(id); }
 }
 function videoFileName(rec){
-  return "wan-" + String(rec.date || new Date().toISOString()).replace(/[:.]/g, "-") + (rec.isMerged ? "-merged" : rec.hasVoice ? "-voice" : rec.hasAudio ? "-sfx" : "") + "." + (rec.ext || "mp4");
+  return "wan-" + String(rec.date || new Date().toISOString()).replace(/[:.]/g, "-") + (rec.isMerged ? "-merged" : rec.hasSfxAuto ? "-sfx-auto" : rec.hasVoice ? "-voice" : rec.hasAudio ? "-sfx" : "") + "." + (rec.ext || "mp4");
 }
 function loraSummary(rec){
   const names = (rec.loras || []).map(l => l.name || l.id);
@@ -1621,6 +1668,7 @@ async function renderVideoHistory(){
   records = (records || []).sort((a, b) => String(b.date).localeCompare(String(a.date)));
   voiceHistoryRecords = records;
   updateVoiceTargetOptions();
+  updateSfxTargetOptions();
   const total = records.reduce((sum, r) => sum + (r.size || (r.blob ? r.blob.size : 0)), 0);
   updateStorageInfo(records.length, total);
   wrap.innerHTML = "";
@@ -1643,7 +1691,7 @@ async function renderVideoHistory(){
       '<div class="actions">' +
         '<button class="btn-small playBtn">▶ 再生</button>' +
         '<button class="btn-small dlBtn">⬇ ダウンロード</button>' +
-         '<button class="btn-small sfxBtn">🔊 効果音</button>' +
+         '<button class="btn-small sfxBtn">🔊 効果音を自動生成</button>' +
         '<button class="btn-small voiceBtn">🎙 声をつける</button>' +
         '<button class="btn-small continueBtn">↪ 続きを作る</button>' +
         '<button class="btn-small restoreBtn">設定を復元</button>' +
@@ -1655,7 +1703,9 @@ async function renderVideoHistory(){
     div.querySelector(".metaLine").textContent =
       (rec.width && rec.height ? rec.width + "×" + rec.height : (rec.resPreset ? rec.resPreset : "—")) +
       " ／ " + (rec.seconds || "—") + "秒 ／ seed:" + (rec.seed === null || rec.seed === undefined ? "—" : rec.seed) +
-      " ／ " + loraSummary(rec) + (rec.hasVoice ? " ／ 🎙声付き" : rec.hasAudio ? " ／ 🔊音付き" : "") +
+      " ／ " + loraSummary(rec) +
+      (rec.hasVoice ? " ／ 🎙声付き" : "") +
+      (rec.hasSfxAuto ? " ／ 🔊効果音付き" : (!rec.hasVoice && rec.hasAudio ? " ／ 🔊音付き" : "")) +
       (rec.isMerged ? " ／ 🔗結合済み" : rec.isContinuation ? " ／ ↪延長" : "") +
       " ／ " + fmtBytes(rec.size || (rec.blob ? rec.blob.size : 0)) + cost;
 
@@ -1688,7 +1738,7 @@ async function renderVideoHistory(){
     });
     div.querySelector(".sfxBtn").addEventListener("click", () => {
       if (!rec.blob){ alert("動画データが見つかりません"); return; }
-      openSfxPanel(rec.blob, rec);
+      openSfxAuto(rec.blob, rec);
     });
     div.querySelector(".voiceBtn").addEventListener("click", () => {
       if (!rec.blob){ alert("動画データが見つかりません"); return; }
@@ -1713,24 +1763,160 @@ async function renderVideoHistory(){
 }
 
 
-// ---------- 効果音合成（ブラウザ内・リアルタイム） ----------
-// ffmpeg.wasmは容量が大きくAndroidで不安定なため、canvas.captureStream +
-// WebAudio + MediaRecorderで合成する。出力はmp4優先、不可ならwebm。
-function openSfxPanel(blob, rec){
-  sfxTarget = { blob, rec: rec || null };
-  $("sfxTargetInfo").textContent = "対象: " + (rec ? new Date(rec.date).toLocaleString("ja-JP") + " の動画" : "生成結果の動画") +
-    "（" + fmtBytes(blob.size) + "）";
-  $("sfxStatus").textContent = "";
-  $("sfxResult").style.display = "none";
-  $("sfxPanel").style.display = "block";
-  $("sfxPanel").scrollIntoView({behavior:"smooth"});
+// ---------- 効果音自動生成（MMAudio）＋合成 ----------
+// 同じRunPodエンドポイントへ mode:"mmaudio" で対象動画を送信し、返ってきた
+// wavをブラウザ内（canvas.captureStream + WebAudio + MediaRecorder）で合成する。
+// ffmpeg.wasmは容量が大きくAndroidで不安定なため使わない。出力はmp4優先、不可ならwebm。
+// プロンプト等の入力はlocalStorageに保持
+$("sfxPrompt").value = LS.get("sfxPrompt", "");
+$("sfxNegativePrompt").value = LS.get("sfxNegativePrompt", "voice, speech, music");
+$("sfxVolume").value = LS.get("sfxVolume", 80);
+$("sfxOffset").value = LS.get("sfxOffset", 0);
+$("sfxVolVal").textContent = $("sfxVolume").value + "%";
+$("sfxPrompt").addEventListener("input", e => LS.set("sfxPrompt", e.target.value));
+$("sfxNegativePrompt").addEventListener("input", e => LS.set("sfxNegativePrompt", e.target.value));
+$("sfxVolume").addEventListener("input", () => {
+  $("sfxVolVal").textContent = $("sfxVolume").value + "%";
+  LS.set("sfxVolume", Number($("sfxVolume").value));
+});
+$("sfxOffset").addEventListener("input", () => LS.set("sfxOffset", Number($("sfxOffset").value) || 0));
+$("sfxSeedRandom").addEventListener("click", () => { $("sfxSeed").value = Math.floor(Math.random() * 2**31); });
+// プリセットチップ: タップでプロンプト末尾へ追加（複数可・重複は追加しない）
+$("sfxPresetChips").addEventListener("click", e => {
+  const btn = e.target.closest("button[data-sfx-prompt]");
+  if (!btn) return;
+  const phrase = btn.dataset.sfxPrompt;
+  const cur = $("sfxPrompt").value.trim();
+  if (cur.toLowerCase().includes(phrase.toLowerCase())) return;
+  $("sfxPrompt").value = cur ? cur.replace(/,\s*$/, "") + ", " + phrase : phrase;
+  LS.set("sfxPrompt", $("sfxPrompt").value);
+  $("sfxPrompt").focus();
+});
+
+function sfxTargetLabel(rec){
+  return new Date(rec.date).toLocaleString("ja-JP") + " ／ " +
+    String(rec.promptJa || rec.promptEn || rec.prompt || "（プロンプトなし）").slice(0, 24) +
+    (rec.hasSfxAuto ? " ／ 🔊効果音付き" : rec.hasVoice ? " ／ 🎙声付き" : rec.hasAudio ? " ／ 🔊音付き" : "");
+}
+function updateSfxTargetOptions(preferredValue){
+  const sel = $("sfxTargetSelect");
+  if (!sel) return;
+  const prev = preferredValue !== undefined ? preferredValue : sel.value;
+  sel.innerHTML = "";
+  const add = (value, label) => {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = label; sel.appendChild(o);
+  };
+  add("", "対象の動画を選んでください");
+  if (sfxTargetOverride)
+    add("__override", "選択した動画" + (sfxTargetOverride.rec && sfxTargetOverride.rec.date
+      ? "（" + new Date(sfxTargetOverride.rec.date).toLocaleString("ja-JP") + "）" : "（生成結果）"));
+  if (lastResultBlob) add("__result", "生成結果の動画（最新）");
+  voiceHistoryRecords.forEach(rec => add(String(rec.id), sfxTargetLabel(rec)));
+  const has = v => v !== null && v !== undefined && v !== "" &&
+    [...sel.options].some(o => o.value === String(v));
+  if (has(prev)) sel.value = String(prev);
+  else if (has(sfxPreferredTargetValue)) sel.value = String(sfxPreferredTargetValue);
+  else if (!sfxSuppressDefaultTarget && lastResultBlob) sel.value = "__result";
+  else if (!sfxSuppressDefaultTarget && voiceHistoryRecords.length) sel.value = String(voiceHistoryRecords[0].id);
+  else sel.value = "";
+  refreshSfxTargetInfo();
+}
+async function resolveSfxTarget(){
+  const v = $("sfxTargetSelect").value;
+  if (!v) return null;
+  if (v === "__override")
+    return sfxTargetOverride && sfxTargetOverride.blob
+      ? { blob: sfxTargetOverride.blob, rec: sfxTargetOverride.rec || null,
+          targetId: sfxTargetOverride.rec && sfxTargetOverride.rec.id !== undefined
+            ? sfxTargetOverride.rec.id : null,
+          targetKind: "override" }
+      : null;
+  if (v === "__result"){
+    if (lastResultBlob)
+      return { blob: lastResultBlob, rec: lastResultRec,
+               targetId: lastResultRec && lastResultRec.id !== undefined ? lastResultRec.id : null,
+               targetKind: "result" };
+    if (lastResultRec && lastResultRec.id !== null && lastResultRec.id !== undefined){
+      const rec = await idbGet(lastResultRec.id).catch(() => null);
+      if (rec && rec.blob) return { blob: rec.blob, rec: rec, targetId: rec.id, targetKind: "result" };
+    }
+    return null;
+  }
+  const id = Number(v);
+  let rec = voiceHistoryRecords.find(r => r.id === id) || null;
+  if (!rec || !rec.blob) rec = await idbGet(id).catch(() => null);
+  return rec && rec.blob ? { blob: rec.blob, rec: rec, targetId: rec.id, targetKind: "history" } : null;
+}
+async function probeVideoDuration(blob){
+  const { video, url } = await loadVideoMeta(blob);
+  try{ return await videoDuration(video); }
+  finally{
+    video.removeAttribute("src"); video.load();
+    URL.revokeObjectURL(url);
+  }
+}
+async function refreshSfxTargetInfo(){
+  const token = ++sfxTargetInfoToken;
+  const v = $("sfxTargetSelect").value;
+  if (!v){
+    sfxTargetDuration = null;
+    $("sfxTargetInfo").textContent = "生成結果や履歴の「🔊 効果音を自動生成」ボタンからも対象を選べます。";
+    $("sfxDurationInfo").textContent = "長さ：対象の動画を選ぶと自動で取得します。";
+    return;
+  }
+  const opt = $("sfxTargetSelect").selectedOptions[0];
+  $("sfxTargetInfo").textContent = "対象: " + (opt ? opt.textContent : v);
+  $("sfxDurationInfo").textContent = "長さ：取得中…（動画から自動）";
+  try{
+    const target = await resolveSfxTarget();
+    if (token !== sfxTargetInfoToken) return;
+    if (!target || !target.blob) throw new Error("対象の動画が見つかりません");
+    $("sfxTargetInfo").textContent = "対象: " + (opt ? opt.textContent : v) +
+      "（" + fmtBytes(target.blob.size) + "）";
+    let duration = null;
+    try{ duration = await probeVideoDuration(target.blob); }catch(e){}
+    if (token !== sfxTargetInfoToken) return;
+    if ((!duration || !isFinite(duration)) && target.rec && target.rec.seconds)
+      duration = Number(target.rec.seconds);
+    sfxTargetDuration = duration && isFinite(duration) && duration > 0 ? duration : null;
+    $("sfxDurationInfo").textContent = sfxTargetDuration
+      ? "長さ：約" + sfxTargetDuration.toFixed(1) + "秒（対象の動画から自動）"
+      : "長さ：取得できませんでした。生成時に再確認します。";
+  }catch(e){
+    if (token !== sfxTargetInfoToken) return;
+    sfxTargetDuration = null;
+    $("sfxDurationInfo").textContent = "長さ：取得できませんでした（" + (e && e.message ? e.message : e) + "）";
+  }
+}
+$("sfxTargetSelect").addEventListener("change", () => {
+  sfxSuppressDefaultTarget = false;
+  if ($("sfxTargetSelect").value !== "__override") sfxTargetOverride = null;
+  sfxPreferredTargetValue = $("sfxTargetSelect").value || null;
+  refreshSfxTargetInfo();
+});
+function openSfxAuto(blob, rec, preferResult){
+  sfxSuppressDefaultTarget = false;
+  if (!preferResult && rec && rec.id !== null && rec.id !== undefined){
+    sfxTargetOverride = null;
+    sfxPreferredTargetValue = String(rec.id);
+    updateSfxTargetOptions(String(rec.id));
+  }else if (preferResult && lastResultBlob){
+    sfxTargetOverride = null;
+    sfxPreferredTargetValue = "__result";
+    updateSfxTargetOptions("__result");
+  }else{
+    sfxTargetOverride = { blob: blob, rec: rec || null };
+    sfxPreferredTargetValue = "__override";
+    updateSfxTargetOptions("__override");
+  }
+  if (!sfxJob && !sfxPendingAudio) $("sfxStatus").textContent = "";
+  $("sfxPanel").scrollIntoView({ behavior: "smooth" });
 }
 $("resultSfxBtn").addEventListener("click", () => {
   if (!lastResultBlob){ alert("先に動画を生成してください"); return; }
-  openSfxPanel(lastResultBlob, null);
+  openSfxAuto(lastResultBlob, lastResultRec, true);
 });
-$("sfxCancelBtn").addEventListener("click", () => { $("sfxPanel").style.display = "none"; });
-$("sfxVolume").addEventListener("input", () => { $("sfxVolVal").textContent = $("sfxVolume").value + "%"; });
 
 function pickRecorderMime(){
   const cands = [
@@ -1743,11 +1929,12 @@ function pickRecorderMime(){
   return "";
 }
 
-// 効果音・声クローン共通の音声合成。opts: {targetBlob, targetRec, audioBlob, audioName,
-// volume(0〜1.5), offset(秒), loop, fade, kind:"sfx"|"voice", mergeBtn, statusFn,
-// resultWrap, resultVideo, downloadLink}
+// 効果音自動生成・声クローン共通の音声合成。opts: {targetBlob, targetRec, audioBlob,
+// audioName, volume(0〜1.5), offset(秒), loop, fade, kind:"sfx_auto"|"voice",
+// sfxPrompt, sfxSeed, mergeBtn, statusFn, resultWrap, resultVideo, downloadLink}
+// 戻り値: 合成と履歴保存の成否に関わらず合成自体が完了したら true
 async function mergeAudioToVideo(opts){
-  if (!window.MediaRecorder){ alert("このブラウザは動画合成（MediaRecorder）に対応していません"); return; }
+  if (!window.MediaRecorder){ alert("このブラウザは動画合成（MediaRecorder）に対応していません"); return false; }
   const btn = opts.mergeBtn; btn.disabled = true;
   const status = opts.statusFn;
   const kindLabel = opts.kind === "voice" ? "声" : "効果音";
@@ -1759,7 +1946,7 @@ async function mergeAudioToVideo(opts){
     try{
       audioBuf = await actx.decodeAudioData(await opts.audioBlob.arrayBuffer());
     }catch(e){
-      throw new Error("音声ファイルを読み込めませんでした。mp3 / wav / m4a 形式のファイルを選んでください（" + (opts.audioName || "不明なファイル") + "）");
+      throw new Error("音声データを読み込めませんでした（" + (opts.audioName || "不明な音声") + "）");
     }
 
     const video = document.createElement("video");
@@ -1797,6 +1984,16 @@ async function mergeAudioToVideo(opts){
     src.loop = !!opts.loop;
     src.connect(gain);
 
+    // 復帰直後などユーザー操作なしではAudioContextが止まったままになることがある。
+    // その場合は無限に待たずエラーにして、タップ後の再試行で合成できるようにする。
+    try{
+      await Promise.race([
+        actx.resume(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 3000))
+      ]);
+    }catch(e){ /* 下の状態確認で判定する */ }
+    if (actx.state !== "running")
+      throw new Error("ブラウザの自動再生制限のため合成を開始できませんでした。画面をタップしてから再試行してください");
     status("合成中…（約" + Math.ceil(duration) + "秒）画面を開いたまま待ってください");
     recorder.start(250);
     const t0 = actx.currentTime + 0.15;
@@ -1805,7 +2002,6 @@ async function mergeAudioToVideo(opts){
       gain.gain.setValueAtTime(gain.gain.value, t0 + duration - 1);
       gain.gain.linearRampToValueAtTime(0, t0 + duration);
     }
-    await actx.resume();
     // 動画再生に合わせてcanvasへ描画
     let drawing = true;
     const draw = () => {
@@ -1835,14 +2031,21 @@ async function mergeAudioToVideo(opts){
     const url = URL.createObjectURL(outBlob);
     opts.resultVideo.src = url;
     opts.downloadLink.href = url;
-    opts.downloadLink.download = "wan-video-" + (opts.kind === "voice" ? "voice" : "sfx") + "." + ext;
+    opts.downloadLink.download = "wan-video-" +
+      (opts.kind === "voice" ? "voice" : opts.kind === "sfx_auto" ? "sfx-auto" : "sfx") + "." + ext;
     opts.resultWrap.style.display = "block";
 
     // 履歴に音付き（声の場合は声付き）として新規保存
     const base = opts.targetRec || {};
     const rec = Object.assign({}, base, {
       date: new Date().toISOString(), blob: outBlob, size: outBlob.size,
-      hasAudio: true, hasVoice: opts.kind === "voice" ? true : !!base.hasVoice,
+      hasAudio: true,
+      hasVoice: opts.kind === "voice" ? true : !!base.hasVoice,
+      hasSfxAuto: opts.kind === "sfx_auto" ? true : !!base.hasSfxAuto,
+      sfxPrompt: opts.kind === "sfx_auto" ? (opts.sfxPrompt || "") : (base.sfxPrompt || ""),
+      sfxSeed: opts.kind === "sfx_auto"
+        ? (opts.sfxSeed === undefined ? null : opts.sfxSeed)
+        : (base.sfxSeed === undefined ? null : base.sfxSeed),
       audioKind: opts.kind, audioName: opts.audioName || "", ext: ext,
       prompt: base.prompt || (lastSettings ? (lastSettings.promptEn || lastSettings.promptJa || "") : ""),
       settings: base.settings || lastSettings || null
@@ -1851,39 +2054,441 @@ async function mergeAudioToVideo(opts){
     try{
       await idbAdd(rec);
       await renderVideoHistory();
-      status("完了しました。" + (opts.kind === "voice" ? "声付き" : "音付き") + "動画を履歴にも保存しました（" + ext + " / " + fmtBytes(outBlob.size) + "）。");
+      status("完了しました。" +
+        (opts.kind === "voice" ? "声付き" : opts.kind === "sfx_auto" ? "🔊効果音付き" : "音付き") +
+        "動画を履歴にも保存しました（" + ext + " / " + fmtBytes(outBlob.size) + "）。");
     }catch(e){
       status("完了しました（履歴保存は失敗: " + (e && e.message ? e.message : e) + "）。ダウンロードして保管してください。");
     }
+    return true;
   }catch(e){
     status("⚠ 合成に失敗しました: " + (e && e.message ? e.message : e));
+    return false;
   }finally{
     btn.disabled = false;
     if (videoUrl) setTimeout(() => URL.revokeObjectURL(videoUrl), 1000);
     if (actx) actx.close().catch(() => {});
   }
 }
-function mergeSfx(){
-  if (!sfxTarget){ alert("対象の動画がありません"); return; }
-  const file = $("sfxFile").files[0];
-  if (!file){ alert("効果音ファイルを選んでください"); return; }
-  mergeAudioToVideo({
-    targetBlob: sfxTarget.blob, targetRec: sfxTarget.rec,
-    audioBlob: file, audioName: file.name,
-    volume: Number($("sfxVolume").value) / 100,
-    offset: Number($("sfxOffset").value) || 0,
-    loop: $("sfxLoop").checked, fade: $("sfxFade").checked,
-    kind: "sfx", mergeBtn: $("sfxMergeBtn"),
-    statusFn: t => { $("sfxStatus").textContent = t; },
+// --- 効果音自動生成ジョブ（送信・ポーリング・復帰・合成） ---
+function sfxJobUrl(path){
+  return "https://api.runpod.ai/v2/" +
+    encodeURIComponent(sfxJobEndpoint || $("endpointId").value.trim()) + path;
+}
+function saveActiveSfxJob(settings){
+  if (!sfxJob) return;
+  LS.set("activeSfxJob", Object.assign({
+    jobId: sfxJob,
+    endpoint: sfxJobEndpoint || $("endpointId").value.trim(),
+    startTime: sfxJobStart,
+    autoCancelMinutes: SFX_AUTO_CANCEL_MIN
+  }, settings || {}));
+}
+function clearActiveSfxJob(){ LS.set("activeSfxJob", null); }
+function applySfxSettings(settings){
+  if (!settings) return;
+  if (settings.prompt !== undefined){ $("sfxPrompt").value = settings.prompt; LS.set("sfxPrompt", settings.prompt); }
+  if (settings.negativePrompt !== undefined){
+    $("sfxNegativePrompt").value = settings.negativePrompt;
+    LS.set("sfxNegativePrompt", settings.negativePrompt);
+  }
+  if (settings.seed !== undefined && settings.seed !== null) $("sfxSeed").value = settings.seed;
+  if (settings.volume !== undefined){
+    $("sfxVolume").value = Math.round(Number(settings.volume) * 100);
+    $("sfxVolVal").textContent = $("sfxVolume").value + "%";
+  }
+  if (settings.offset !== undefined) $("sfxOffset").value = settings.offset;
+  if (settings.targetId !== null && settings.targetId !== undefined){
+    sfxPreferredTargetValue = String(settings.targetId);
+    sfxSuppressDefaultTarget = false;
+  }else if (settings.targetKind === "result" && lastResultBlob){
+    sfxPreferredTargetValue = "__result";
+    sfxSuppressDefaultTarget = false;
+  }else if (settings.targetKind){
+    // 生成結果のみ等で対象を復元できない場合は別動画を勝手に選ばない
+    sfxPreferredTargetValue = null;
+    sfxSuppressDefaultTarget = true;
+  }
+  updateSfxTargetOptions(sfxPreferredTargetValue || undefined);
+}
+function startSfxTimers(){
+  clearInterval(sfxTickTimer);
+  sfxTickTimer = setInterval(() => {
+    const elapsed = (Date.now() - sfxJobStart) / 1000;
+    const limit = SFX_AUTO_CANCEL_MIN * 60;
+    $("sfxElapsedVal").textContent = fmtTime(elapsed);
+    $("sfxRemainVal").textContent = fmtTime(limit - elapsed);
+    $("sfxProgressBar").style.width = Math.min(95, 5 + elapsed / limit * 90) + "%";
+    if (elapsed >= limit && sfxJob && sfxDeadlineCheckDone){
+      $("sfxStatusText").textContent = "⏰ 自動キャンセル中（5分に到達）…";
+      cancelSfxJob(true);
+    }
+  }, 1000);
+}
+// ポーリングだけ止める（合成中はactiveSfxJobを残し、再読み込み時は
+// 完了済みジョブを再確認して合成からやり直せるようにする）
+function endSfxPolling(){
+  sfxJob = null;
+  clearTimeout(sfxPollTimer); clearInterval(sfxTickTimer);
+  $("sfxStatusBox").style.display = "none";
+}
+function endSfxJobUI(){
+  endSfxPolling();
+  clearActiveSfxJob();
+  sfxSubmitting = false; sfxCancelRequested = false;
+  if (!queueHasActive() && !voiceJob) releaseWakeLock();
+  $("sfxGenerateBtn").disabled = false;
+}
+async function cancelSfxJob(auto){
+  if (!sfxJob){
+    if (sfxSubmitting){ // 送信直後でジョブID未取得: 取得でき次第キャンセルする
+      sfxCancelRequested = true;
+      $("sfxStatusText").textContent = "キャンセル中…";
+    }
+    return;
+  }
+  const id = sfxJob, url = sfxJobUrl("/cancel/" + id);
+  endSfxJobUI();
+  try{ await fetch(url, { method: "POST", headers: rpHeaders() }); }catch(e){}
+  $("sfxStatus").textContent = auto
+    ? "⏰ 5分に達したため効果音の自動生成を自動キャンセルしました。課金を止めています。"
+    : "効果音の自動生成をキャンセルしました。";
+  fetchBalance();
+}
+$("sfxCancelBtn").addEventListener("click", () => cancelSfxJob(false));
+
+async function startSfxGeneration(){
+  if (sfxJob || sfxSubmitting){ alert("効果音を自動生成中です"); return; }
+  if (!$("apiKey").value.trim()){ alert("RunPod APIキーを設定してください"); $("settingsDetails").open = true; return; }
+  const prompt = $("sfxPrompt").value.trim();
+  if (!prompt){ alert("効果音プロンプト（英語）を入力してください。プリセットをタップしても追加できます"); return; }
+  const negativePrompt = $("sfxNegativePrompt").value.trim();
+  const volume = Number($("sfxVolume").value) / 100;
+  const offset = Math.max(0, Number($("sfxOffset").value) || 0);
+  let seed = $("sfxSeed").value.trim() === "" ? null : Number($("sfxSeed").value);
+  if (seed === null || !isFinite(seed)){
+    seed = Math.floor(Math.random() * 2**31);
+    $("sfxSeed").value = seed;
+  }else{ seed = Math.trunc(seed) >>> 0; $("sfxSeed").value = seed; }
+
+  $("sfxStatus").textContent = "";
+  $("sfxResult").style.display = "none";
+  $("sfxGenerateBtn").disabled = true;
+  sfxSubmitting = true; sfxCancelRequested = false;
+  sfxJobStart = Date.now();
+  sfxDeadlineCheckDone = true;
+  sfxJobEndpoint = $("endpointId").value.trim();
+  $("sfxStatusBox").style.display = "block";
+  $("sfxStatusText").textContent = "対象の動画を読み込み中…";
+  $("sfxProgressBar").style.width = "5%";
+  $("sfxElapsedVal").textContent = "0:00";
+  $("sfxRemainVal").textContent = fmtTime(SFX_AUTO_CANCEL_MIN * 60);
+  startSfxTimers();
+  try{
+    const target = await resolveSfxTarget();
+    if (sfxCancelRequested) throw new Error("cancelled");
+    if (!target || !target.blob) throw new Error("対象の動画を選んでください（履歴から削除された可能性もあります）");
+    let duration = null;
+    try{ duration = await probeVideoDuration(target.blob); }catch(e){}
+    if ((!duration || !isFinite(duration) || duration <= 0) && target.rec && target.rec.seconds)
+      duration = Number(target.rec.seconds);
+    if ((!duration || !isFinite(duration) || duration <= 0) && sfxTargetDuration)
+      duration = sfxTargetDuration;
+    if (!duration || !isFinite(duration) || duration <= 0)
+      throw new Error("対象の動画の長さを取得できませんでした");
+    const durationSec = Math.max(0.1, Math.round(duration * 10) / 10);
+    if (offset >= durationSec)
+      throw new Error("開始タイミング（" + offset + "秒）が動画の長さ（約" + durationSec + "秒）以上です");
+    sfxTargetDuration = duration;
+    $("sfxDurationInfo").textContent = "長さ：約" + duration.toFixed(1) + "秒（対象の動画から自動）";
+    sfxJobTarget = target;
+    const settings = {
+      targetId: target.targetId === undefined ? null : target.targetId,
+      targetKind: target.targetKind || null,
+      targetDate: target.rec && target.rec.date ? target.rec.date : null,
+      prompt: prompt, negativePrompt: negativePrompt,
+      durationSec: durationSec, seed: seed, volume: volume, offset: offset
+    };
+    if (settings.targetId === null)
+      $("sfxStatus").textContent =
+        "ℹ 対象は履歴に保存できていない生成結果のため、再読み込みすると対象動画を自動では復元できない場合があります。その場合は生成した効果音を保持するので、対象を選び直して合成できます。";
+    $("sfxStatusText").textContent = "動画を送信中…（" + fmtBytes(target.blob.size) + "）";
+    const videoBase64 = await blobToBase64(target.blob);
+    if (sfxCancelRequested) throw new Error("cancelled");
+    const input = {
+      mode: "mmaudio",
+      video_base64: videoBase64,
+      prompt: prompt,
+      negative_prompt: negativePrompt,
+      duration_sec: durationSec,
+      seed: seed
+    };
+    const res = await fetch(sfxJobUrl("/run"),
+      { method: "POST", headers: rpHeaders(), body: JSON.stringify({ input }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0, 500));
+    sfxJob = data.id;
+    sfxJobStart = Date.now();
+    sfxSubmitting = false;
+    saveActiveSfxJob(settings);
+    acquireWakeLock();
+    if (sfxCancelRequested){ await cancelSfxJob(false); return; }
+    $("sfxStatusText").textContent = "⏳ キュー待ち（ワーカー起動中かも）…";
+    startSfxTimers();
+    pollSfxStatus();
+  }catch(e){
+    const wasCancel = sfxCancelRequested;
+    endSfxJobUI();
+    $("sfxStatus").textContent = wasCancel
+      ? "効果音の自動生成をキャンセルしました。"
+      : "⚠ 効果音の自動生成の開始に失敗しました。" + (e && e.message ? e.message : e);
+  }
+}
+$("sfxGenerateBtn").addEventListener("click", startSfxGeneration);
+
+async function pollSfxStatus(){
+  clearTimeout(sfxPollTimer);
+  if (!sfxJob || sfxPollInFlight) return;
+  const jobId = sfxJob;
+  sfxPollInFlight = true;
+  try{
+    const res = await fetch(sfxJobUrl("/status/" + jobId), { headers: rpHeaders() });
+    const data = await res.json().catch(() => ({}));
+    if (sfxJob !== jobId){ sfxPollInFlight = false; return; } // キャンセル済み
+    if (res.status === 400 || res.status === 404){
+      endSfxJobUI();
+      $("sfxStatus").textContent = "⚠ 効果音生成ジョブを確認できませんでした（HTTP " + res.status +
+        "）。ジョブの期限が切れた可能性があります。" +
+        (data.error ? " " + (typeof data.error === "string" ? data.error : JSON.stringify(data.error)) : "");
+      sfxPollInFlight = false;
+      return;
+    }
+    const st = data.status;
+    if (st === "IN_QUEUE"){ sfxDeadlineCheckDone = true; $("sfxStatusText").textContent = "⏳ キュー待ち（ワーカー起動中かも）…"; }
+    else if (st === "IN_PROGRESS"){ sfxDeadlineCheckDone = true; $("sfxStatusText").textContent = "🔊 効果音を自動生成中…"; }
+    else if (st === "COMPLETED"){ sfxPollInFlight = false; await finishSfxJob(data); return; }
+    else if (st === "FAILED" || st === "CANCELLED" || st === "TIMED_OUT"){
+      endSfxJobUI();
+      $("sfxStatus").textContent = "⚠ " +
+        (st === "FAILED" ? "効果音の自動生成に失敗しました。" : "効果音生成ジョブが終了しました（" + st + "）。") +
+        (data.error ? " " + (typeof data.error === "string" ? data.error : JSON.stringify(data.error)) : "");
+      fetchBalance();
+      sfxPollInFlight = false;
+      return;
+    }
+  }catch(e){ /* 一時的な通信エラーは次のポーリングで回復を試みる */ }
+  sfxPollInFlight = false;
+  if (sfxJob === jobId) sfxPollTimer = setTimeout(pollSfxStatus, 5000);
+}
+
+function sfxAudioBase64FromOutput(out){
+  if (!out) return null;
+  if (typeof out === "string") return out;
+  const nested = out.output && typeof out.output === "object" ? out.output : {};
+  return out.audio || out.audio_base64 || out.wav || out.wav_base64 ||
+    out.sfx_audio || out.sfx_audio_base64 ||
+    nested.audio || nested.audio_base64 || nested.wav || nested.wav_base64 || null;
+}
+function base64ToBlob(b64, type){
+  const clean = String(b64).replace(/^data:[^,]+,/, "").replace(/\s/g, "");
+  const bin = atob(clean), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: type });
+}
+function showSfxPendingAudio(){
+  if (!sfxPendingAudio || !sfxPendingAudio.blob) return;
+  if (sfxAudioUrl) URL.revokeObjectURL(sfxAudioUrl);
+  sfxAudioUrl = URL.createObjectURL(sfxPendingAudio.blob);
+  $("sfxAudioPlayer").src = sfxAudioUrl;
+  $("sfxAudioDownload").href = sfxAudioUrl;
+  $("sfxAudioDownload").download = "mmaudio-sfx-" +
+    new Date(sfxPendingAudio.date || Date.now()).toISOString().replace(/[:.]/g, "-") + ".wav";
+  $("sfxAudioInfo").textContent =
+    (sfxPendingAudio.prompt ? "「" + sfxPendingAudio.prompt + "」 ／ " : "") +
+    fmtBytes(sfxPendingAudio.blob.size) +
+    (sfxPendingAudio.seed !== undefined && sfxPendingAudio.seed !== null
+      ? " ／ seed:" + sfxPendingAudio.seed : "");
+  $("sfxAudioResult").style.display = "block";
+}
+async function persistSfxPendingAudio(){
+  if (!sfxPendingAudio) return;
+  try{
+    await idbTx("readwrite",
+      store => store.put(Object.assign({ id: "sfxAutoPending" }, sfxPendingAudio)),
+      IDB_VOICE_STORE);
+  }catch(e){ /* IndexedDB不可時はメモリ内のみで続行 */ }
+}
+async function clearSfxPendingAudio(){
+  sfxPendingAudio = null;
+  $("sfxRetryMergeBtn").style.display = "none";
+  try{ await idbTx("readwrite", store => store.delete("sfxAutoPending"), IDB_VOICE_STORE); }catch(e){}
+}
+async function resolveSavedSfxTarget(saved){
+  // 同一セッションなら送信時点の対象（生成結果のみでも可）をそのまま使う
+  if (sfxJobTarget && sfxJobTarget.blob) return sfxJobTarget;
+  if (saved && saved.targetId !== null && saved.targetId !== undefined){
+    const rec = await idbGet(saved.targetId).catch(() => null);
+    if (rec && rec.blob)
+      return { blob: rec.blob, rec: rec, targetId: rec.id, targetKind: saved.targetKind || "history" };
+  }
+  if (saved && saved.targetKind === "result" && lastResultBlob)
+    return { blob: lastResultBlob, rec: lastResultRec,
+             targetId: lastResultRec && lastResultRec.id !== undefined ? lastResultRec.id : null,
+             targetKind: "result" };
+  return null;
+}
+async function mergePendingSfx(target, settings, mergeBtn){
+  let lastStatus = "";
+  const ok = await mergeAudioToVideo({
+    targetBlob: target.blob, targetRec: target.rec,
+    audioBlob: sfxPendingAudio.blob, audioName: "mmaudio-sfx.wav",
+    volume: settings.volume === undefined ? Number($("sfxVolume").value) / 100 : Number(settings.volume),
+    offset: settings.offset === undefined ? (Number($("sfxOffset").value) || 0) : Number(settings.offset),
+    loop: false, fade: false,
+    kind: "sfx_auto", sfxPrompt: sfxPendingAudio.prompt || settings.prompt || "",
+    sfxSeed: sfxPendingAudio.seed === undefined ? settings.seed : sfxPendingAudio.seed,
+    mergeBtn: mergeBtn,
+    statusFn: t => { lastStatus = t; $("sfxStatus").textContent = t; },
     resultWrap: $("sfxResult"), resultVideo: $("sfxResultVideo"), downloadLink: $("sfxDownload")
   });
+  return { ok: ok, lastStatus: lastStatus };
 }
-$("sfxMergeBtn").addEventListener("click", mergeSfx);
-$("sfxFile").addEventListener("change", e => {
-  const f = e.target.files[0];
-  $("sfxFileInfo").textContent = f ? ("選択中: " + f.name + "（" + Math.round(f.size/1024) + "KB）") : "";
-  $("sfxFileLabel").textContent = f ? "🔊 別の効果音ファイルを選ぶ" : "🔊 効果音ファイルを選ぶ";
+async function finishSfxJob(data){
+  const saved = LS.get("activeSfxJob", null) || {};
+  const out = data.output || {};
+  const b64 = sfxAudioBase64FromOutput(out);
+  endSfxPolling(); // activeSfxJobは合成完了（またはwav保持）まで残す
+  if (!b64){
+    endSfxJobUI();
+    $("sfxStatus").textContent = "⚠ 完了しましたが効果音データが見つかりません。" +
+      JSON.stringify(out).slice(0, 500);
+    fetchBalance();
+    return;
+  }
+  let audioBlob;
+  try{ audioBlob = base64ToBlob(b64, "audio/wav"); }
+  catch(e){
+    endSfxJobUI();
+    $("sfxStatus").textContent = "⚠ 効果音データ（wav）を読み取れませんでした。" + e.message;
+    fetchBalance();
+    return;
+  }
+  sfxPendingAudio = {
+    blob: audioBlob,
+    prompt: saved.prompt || $("sfxPrompt").value.trim(),
+    negativePrompt: saved.negativePrompt || "",
+    targetId: saved.targetId === undefined ? null : saved.targetId,
+    targetKind: saved.targetKind || null,
+    durationSec: saved.durationSec || null,
+    seed: saved.seed === undefined ? null : saved.seed,
+    volume: saved.volume === undefined ? Number($("sfxVolume").value) / 100 : saved.volume,
+    offset: saved.offset === undefined ? (Number($("sfxOffset").value) || 0) : saved.offset,
+    date: new Date().toISOString()
+  };
+  showSfxPendingAudio();
+  await persistSfxPendingAudio(); // 合成に失敗・中断してもwavを失わない
+  beep();
+  fetchBalance();
+
+  const target = await resolveSavedSfxTarget(saved);
+  if (!target || !target.blob){
+    // 対象が生成結果のみで再読み込み後に失われた等。wavは保持済みなので、
+    // 対象を選び直して「合成する」ボタンで続けられるようにする。
+    endSfxJobUI();
+    $("sfxRetryMergeBtn").style.display = "block";
+    $("sfxStatus").textContent =
+      "⚠ 効果音は生成できましたが、対象の動画を復元できませんでした（生成結果のみで履歴に無い、または削除された可能性があります）。" +
+      "生成した効果音はこの端末内に保持しています。上の対象選択で動画を選び直して「選択中の動画に効果音を合成する」を押してください。";
+    $("sfxAudioResult").scrollIntoView({ behavior: "smooth" });
+    return;
+  }
+  $("sfxStatus").textContent = "✅ 効果音の生成が完了しました。動画に合成します…";
+  acquireWakeLock();
+  const merged = await mergePendingSfx(target, saved, $("sfxGenerateBtn"));
+  endSfxJobUI();
+  if (merged.ok){
+    await clearSfxPendingAudio();
+    $("sfxStatus").textContent = "✅ 効果音の自動生成と合成が完了しました。" + merged.lastStatus;
+    $("sfxResult").scrollIntoView({ behavior: "smooth" });
+  }else{
+    $("sfxRetryMergeBtn").style.display = "block";
+    $("sfxStatus").textContent = (merged.lastStatus || "⚠ 合成に失敗しました。") +
+      " 生成した効果音はこの端末内に保持しています。対象と音量・開始タイミングを確認して「選択中の動画に効果音を合成する」で再試行できます。";
+  }
+}
+$("sfxRetryMergeBtn").addEventListener("click", async () => {
+  if (!sfxPendingAudio || !sfxPendingAudio.blob){ alert("合成できる生成済みの効果音がありません"); return; }
+  if (sfxJob || sfxSubmitting){ alert("効果音を自動生成中です。完了後に合成してください"); return; }
+  const target = await resolveSfxTarget();
+  if (!target || !target.blob){ alert("対象の動画を選んでください"); return; }
+  $("sfxGenerateBtn").disabled = true;
+  acquireWakeLock();
+  try{
+    const merged = await mergePendingSfx(target, {
+      prompt: sfxPendingAudio.prompt, seed: sfxPendingAudio.seed,
+      volume: Number($("sfxVolume").value) / 100,
+      offset: Number($("sfxOffset").value) || 0
+    }, $("sfxRetryMergeBtn"));
+    if (merged.ok){
+      await clearSfxPendingAudio();
+      $("sfxStatus").textContent = "✅ 効果音の合成が完了しました。" + merged.lastStatus;
+      $("sfxResult").scrollIntoView({ behavior: "smooth" });
+    }else{
+      $("sfxRetryMergeBtn").style.display = "block";
+      $("sfxStatus").textContent = (merged.lastStatus || "⚠ 合成に失敗しました。") +
+        " 生成した効果音は保持しています。再試行できます。";
+    }
+  }finally{
+    $("sfxGenerateBtn").disabled = false;
+    if (!queueHasActive() && !voiceJob && !sfxJob) releaseWakeLock();
+  }
 });
+async function restoreSfxPendingAudio(){
+  if (LS.get("activeSfxJob", null)) return; // 進行中ジョブの完了時に新しいwavで上書きされる
+  try{
+    const rec = await idbTx("readonly", store => store.get("sfxAutoPending"), IDB_VOICE_STORE);
+    if (!rec || !rec.blob || sfxPendingAudio) return;
+    const { id, ...rest } = rec;
+    sfxPendingAudio = rest;
+    showSfxPendingAudio();
+    $("sfxRetryMergeBtn").style.display = "block";
+    applySfxSettings(sfxPendingAudio);
+    if (!LS.get("activeSfxJob", null))
+      $("sfxStatus").textContent =
+        "↩ 前回生成した効果音が未合成のまま残っています。対象の動画を確認して「選択中の動画に効果音を合成する」を押してください。";
+  }catch(e){}
+}
+function resumeActiveSfxJob(){
+  if (sfxJob){ // このページで生成中: 復帰時に即確認＋Wake Lock再取得
+    acquireWakeLock();
+    pollSfxStatus();
+    return;
+  }
+  if (sfxSubmitting) return;
+  const saved = LS.get("activeSfxJob", null);
+  if (!saved || !saved.jobId) return;
+  applySfxSettings(saved);
+  if (!$("apiKey").value.trim()){
+    $("sfxStatus").textContent = "↩ 前回の効果音自動生成ジョブが残っています。RunPod APIキーを入力すると続きを確認できます。";
+    return;
+  }
+  sfxJob = saved.jobId;
+  sfxJobEndpoint = saved.endpoint || $("endpointId").value.trim();
+  sfxJobStart = saved.startTime || Date.now();
+  $("sfxGenerateBtn").disabled = true;
+  $("sfxStatusBox").style.display = "block";
+  const elapsed = (Date.now() - sfxJobStart) / 1000;
+  const deadlinePassed = elapsed >= SFX_AUTO_CANCEL_MIN * 60;
+  // 期限切れでもまず状態確認を優先する（完了済みなら結果を受け取る）
+  sfxDeadlineCheckDone = !deadlinePassed;
+  $("sfxStatusText").textContent = deadlinePassed
+    ? "↩ 前回の効果音自動生成を確認中…（自動停止の期限を過ぎています。まだ実行中ならキャンセルします）"
+    : "↩ 前回の効果音自動生成の続きを確認中…";
+  acquireWakeLock();
+  startSfxTimers();
+  pollSfxStatus();
+}
+$("apiKey").addEventListener("change", () => { if (!sfxJob && !sfxSubmitting) resumeActiveSfxJob(); });
 
 // ---------- 声クローン ----------
 // 同じRunPodエンドポイントへ mode:"tts_clone" で送信する。動画ジョブとは独立に
@@ -2075,7 +2680,7 @@ function startVoiceTimers(){
 function endVoiceJobUI(){
   voiceJob = null;
   clearActiveVoiceJob();
-  if (!queueHasActive()) releaseWakeLock();
+  if (!queueHasActive() && !sfxJob) releaseWakeLock();
   clearTimeout(voicePollTimer); clearInterval(voiceTickTimer);
   $("voiceGenerateBtn").disabled = false;
   $("voiceStatusBox").style.display = "none";
@@ -2423,6 +3028,7 @@ async function concatContinuation(){
     lastResultBlob = outBlob;
     lastResultRec = Object.assign({}, rec, { id: mergedId });
     updateVoiceTargetOptions();
+    updateSfxTargetOptions();
     const url = URL.createObjectURL(outBlob);
     $("resultVideo").src = url;
     $("downloadLink").href = url;
@@ -2500,6 +3106,8 @@ initFx();
 fetchBalance();
 resumeActiveJob(); // 前回の生成が残っていれば続きから確認する
 resumeActiveVoiceJob(); // 前回の声生成が残っていれば続きから確認する
+restoreSfxPendingAudio(); // 未合成の生成済み効果音があれば復元する
+resumeActiveSfxJob(); // 前回の効果音自動生成が残っていれば続きから確認する
 </script>
 </body>
 </html>
