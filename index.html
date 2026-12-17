@@ -95,6 +95,22 @@ input[type=file]{display:none}
 .videoItem video{width:100%;border-radius:10px;background:#000}
 .videoItem .actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
 .videoItem .actions button{flex:1;min-width:70px}
+.queueItem{border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:8px;background:var(--card2)}
+.queueItem .head{display:flex;gap:10px;align-items:center}
+.queueItem img,.queueItem .noThumb{width:52px;height:52px;object-fit:cover;border-radius:8px;background:#000;flex:0 0 auto}
+.queueItem .noThumb{display:flex;align-items:center;justify-content:center;font-size:20px}
+.queueItem .info{flex:1;min-width:0}
+.queueItem .t{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.queueItem .s{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.queueItem .badge{font-size:11px;border:1px solid var(--border);border-radius:99px;padding:2px 8px;white-space:nowrap}
+.queueItem .badge.running{color:var(--warn);border-color:var(--warn)}
+.queueItem .badge.completed{color:var(--ok);border-color:var(--ok)}
+.queueItem .badge.failed,.queueItem .badge.cancelled{color:var(--err);border-color:var(--err)}
+.queueItem .actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.queueItem .actions button{flex:1;min-width:64px}
+.queueItem .player{display:none;margin-top:8px}.queueItem .player.open{display:block}
+.queueItem video{width:100%;border-radius:10px;background:#000}
+.queueItem .qerr{color:#ffb3c0;font-size:12px;white-space:pre-wrap;word-break:break-all;margin-top:6px}
 </style>
 </head>
 <body>
@@ -217,8 +233,8 @@ input[type=file]{display:none}
 </section>
 
 <section>
-  <button class="btn-primary" id="generateBtn">▶ 生成する</button>
-  <p class="note" style="text-align:center;margin:8px 0 0">生成中は画面を閉じたり他のアプリに切り替えても大丈夫です。戻ってくれば続きから確認できます（生成自体はサーバー側で進みます）。</p>
+  <button class="btn-primary" id="generateBtn">▶ キューに追加して生成</button>
+  <p class="note" style="text-align:center;margin:8px 0 0">生成中でも画像・プロンプト・設定を変えて次々キューに追加できます。画面を閉じても、戻ればキューと生成の続きを確認できます。</p>
   <div id="continuationNote"><span id="continuationNoteText"></span>
     <button class="btn-small" id="continuationCancelBtn" style="margin-left:8px">続き生成をやめる</button>
   </div>
@@ -230,9 +246,27 @@ input[type=file]{display:none}
       <div><div class="v" id="remainVal">—</div><div class="k">自動停止まで</div></div>
       <div><div class="v" id="costVal">¥0</div><div class="k">推定コスト</div></div>
     </div>
-    <button class="btn-danger" id="cancelBtn" style="width:100%;margin-top:10px">■ キャンセル</button>
+    <button class="btn-danger" id="cancelBtn" style="width:100%;margin-top:10px">■ 生成中をすべてキャンセル</button>
   </div>
   <div id="errorBox"></div>
+</section>
+
+<section id="queueSection">
+  <h2>📋 大量生成キュー</h2>
+  <div class="row">
+    <div>
+      <label style="margin-top:0">同時送信数</label>
+      <select id="queueConcurrency">
+        <option value="1">1件ずつ</option>
+        <option value="2" selected>2件まで</option>
+        <option value="3">3件まで</option>
+      </select>
+    </div>
+    <button id="queueClearDone" style="flex:0 0 auto;align-self:flex-end">完了・失敗を消す</button>
+  </div>
+  <p class="note">現在のエンドポイントはワーカー最大1台のため、複数送信してもサーバー側では順番待ちになります。同時送信数を増やすと待ち時間の無駄は減りますが、将来ワーカーを増やした場合は並行生成で課金も並行して進みます。自動キャンセルはキュー待ちではなく、生成開始（IN_PROGRESS）から数えます。</p>
+  <p class="note" id="queueSummary">キューは空です。</p>
+  <div id="queueList"></div>
 </section>
 
 <section id="resultBox">
@@ -429,9 +463,11 @@ const LORAS = [
 let imageData = null;      // {base64, w, h, thumb}
 let imageSelectionVersion = 0; // 復元処理と手動選択の競合防止
 let resPreset = 624, mode = "fast";
-let currentJob = null, pollTimer = null, tickTimer = null, jobStart = 0, balanceBefore = null;
-let jobAutoCancelMin = 5, wakeLock = null, pollInFlight = false, deadlineCheckDone = true;
+let wakeLock = null;
 let lastSeed = LS.get("lastSeed", null), lastSettings = null, genericTouched = false, pendingMeta = null;
+let generationQueue = [], queueLoaded = false, queuePollTimer = null, queueTickTimer = null;
+let queueProcessing = false, queuePollInFlight = false;
+const queueResultBlobs = new Map(), queueVideoUrls = new Map();
 let continuationSource = null; // {id, date} 次の生成が「続き」の場合の元動画
 let continuationSourceBlob = null; // 履歴IDが無い場合の元動画（メモリ内のみ）
 let lastResultRec = null;      // 生成結果に対応する履歴レコード（保存できた場合）
@@ -439,7 +475,7 @@ let lastConcat = null;         // {prevId, newId, newBlob} 結合待ちの続き
 
 // ---------- 設定の保存・復元 ----------
 const SETTING_IDS = ["apiKey","endpointId","autoCancelMin","jpyRate","clearImageAfter","translateProvider",
-  "openrouterKey","openrouterModel","grokKey","grokModel"];
+  "openrouterKey","openrouterModel","grokKey","grokModel","queueConcurrency"];
 function saveSettings(){
   const s = {};
   SETTING_IDS.forEach(id => { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; });
@@ -548,11 +584,12 @@ function clearImage(){
 $("clearImageBtn").addEventListener("click", clearImage);
 
 // ---------- 解像度・秒数・モード ----------
-function computeDims(){
-  const aspect = imageData ? imageData.w / imageData.h : 480 / 832;
+function computeDims(preset, img){
+  preset = preset || resPreset; img = img || imageData;
+  const aspect = img ? img.w / img.h : 480 / 832;
   let w, h;
-  if (aspect <= 1){ w = resPreset; h = resPreset / aspect; }
-  else { h = resPreset; w = resPreset * aspect; }
+  if (aspect <= 1){ w = preset; h = preset / aspect; }
+  else { h = preset; w = preset * aspect; }
   const cap = 1280, long = Math.max(w, h);
   if (long > cap){ w *= cap / long; h *= cap / long; }
   const r16 = v => Math.max(16, Math.round(v / 16) * 16);
@@ -733,22 +770,95 @@ function fmtTime(sec){
 }
 
 
-// ---------- 生成中ジョブの保存・復帰（バックグラウンド対策） ----------
-// スマホブラウザはバックグラウンドでページを破棄・再読み込みすることがあるため、
-// 送信直後にジョブ情報をlocalStorageへ保存し、戻ってきたときにポーリングを再開する。
-function saveActiveJob(){
-  if (!currentJob) return;
-  LS.set("activeJob", {
-    jobId: currentJob,
-    endpoint: $("endpointId").value.trim(),
-    startTime: jobStart,
-    autoCancelMinutes: jobAutoCancelMin,
-    balanceBefore: balanceBefore,
-    settings: lastSettings,
-    pendingMeta: pendingMeta,
-    continuationSource: continuationSource,
-    thumbnail: pendingMeta ? pendingMeta.thumb : null
-  });
+// ---------- 大量生成キュー（永続化・並行送信・バックグラウンド復帰） ----------
+// 各アイテムは追加時点の画像・プロンプト・LoRA・設定をスナップショットする。
+// 画像Blobとジョブ状態はIndexedDBの queue ストアに保存し、再読み込み後も
+// 待機中は送信を続け、送信済みはポーリングを再開する。
+const QUEUE_ACTIVE = ["submitting", "queued", "running"];
+const QUEUE_STATUS_LABEL = {
+  waiting:"待機中", submitting:"送信中", queued:"キュー待ち", running:"生成中",
+  completed:"完了", failed:"失敗", cancelled:"キャンセル"
+};
+function queueConcurrency(){
+  const n = Number(($("queueConcurrency") || {}).value || 2);
+  return Math.min(3, Math.max(1, isFinite(n) ? n : 2));
+}
+function queueItemUrl(path, item){
+  return "https://api.runpod.ai/v2/" + encodeURIComponent(item.endpoint || $("endpointId").value.trim()) + path;
+}
+function serializeQueueItem(item){
+  const rec = Object.assign({}, item);
+  delete rec._imageBase64; delete rec._cancelling;
+  return rec;
+}
+async function persistQueueItem(item){
+  try{
+    await idbTx("readwrite", store => store.put(serializeQueueItem(item)), IDB_QUEUE_STORE);
+    return true;
+  }catch(e){
+    // IndexedDB不可時: 画像base64込みでlocalStorageへ（容量ガード付き）
+    try{
+      const all = generationQueue.map(it => {
+        const rec = serializeQueueItem(it);
+        delete rec.imageBlob; delete rec.continuationPrevBlob;
+        rec.imageBase64 = it._imageBase64 || null;
+        return rec;
+      });
+      const text = JSON.stringify(all);
+      if (text.length > 3500000) throw new Error("キューが大きすぎて保存できません");
+      localStorage.setItem("wanapp_generationQueue", text);
+      return true;
+    }catch(e2){ return false; }
+  }
+}
+async function persistQueue(){
+  for (const item of generationQueue) await persistQueueItem(item);
+}
+async function deleteQueueItemRecord(id){
+  try{ await idbTx("readwrite", store => store.delete(id), IDB_QUEUE_STORE); }catch(e){}
+  try{
+    const all = LS.get("generationQueue", null);
+    if (Array.isArray(all)) LS.set("generationQueue", all.filter(x => x.id !== id));
+  }catch(e){}
+}
+async function loadQueue(){
+  if (queueLoaded) return;
+  queueLoaded = true;
+  let items = null;
+  try{ items = await idbTx("readonly", store => store.getAll(), IDB_QUEUE_STORE); }catch(e){}
+  if (!items || !items.length){
+    const fallback = LS.get("generationQueue", null);
+    if (Array.isArray(fallback) && fallback.length) items = fallback;
+  }
+  generationQueue = (items || []).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  for (const item of generationQueue){
+    if (item.imageBase64 && !item.imageBlob){
+      item._imageBase64 = item.imageBase64;
+      try{ item.imageBlob = dataUrlToBlob("data:image/jpeg;base64," + item.imageBase64); }catch(e){}
+      delete item.imageBase64;
+    }
+    if (item.status === "submitting" && !item.jobId) item.status = "waiting";
+    if ((item.status === "queued" || item.status === "running") && !item.jobId) item.status = "waiting";
+  }
+  // 旧・単発生成の保存ジョブがあればキューへ移行する
+  const legacy = LS.get("activeJob", null);
+  if (legacy && legacy.jobId && !generationQueue.some(x => x.jobId === legacy.jobId)){
+    generationQueue.push({
+      id: "q-legacy-" + legacy.jobId, createdAt: legacy.startTime || Date.now(),
+      status: "queued", jobId: legacy.jobId, endpoint: legacy.endpoint || $("endpointId").value.trim(),
+      submitTime: legacy.startTime || Date.now(), progressStart: null,
+      autoCancelMinutes: Number(legacy.autoCancelMinutes) || Number($("autoCancelMin").value || 5),
+      balanceBefore: legacy.balanceBefore === undefined ? null : legacy.balanceBefore,
+      settings: legacy.settings || null, meta: legacy.pendingMeta || {},
+      input: null, imageBlob: null, thumb: legacy.thumbnail || (legacy.pendingMeta && legacy.pendingMeta.thumb) || null,
+      continuationSource: legacy.continuationSource || null, continuationPrevBlob: null,
+      error: null, videoId: null, execSec: null, costUSD: null
+    });
+  }
+  if (legacy) clearActiveJob();
+  renderQueue();
+  updateQueueStatusBox();
+  processQueue();
 }
 function clearActiveJob(){ LS.set("activeJob", null); }
 
@@ -757,59 +867,229 @@ async function acquireWakeLock(){
     if (!("wakeLock" in navigator) || wakeLock || document.visibilityState !== "visible") return;
     wakeLock = await navigator.wakeLock.request("screen");
     wakeLock.addEventListener("release", () => { wakeLock = null; });
-  }catch(e){ wakeLock = null; /* 非対応・拒否時は無視（復帰処理でカバー） */ }
+  }catch(e){ wakeLock = null; }
 }
 function releaseWakeLock(){
   try{ if (wakeLock) wakeLock.release(); }catch(e){}
   wakeLock = null;
 }
-
+function queueHasActive(){
+  return generationQueue.some(x => QUEUE_ACTIVE.includes(x.status) || x.status === "waiting");
+}
 function resumeActiveJob(){
-  if (currentJob){ // このページで生成中: 復帰時に即確認＋Wake Lock再取得
-    acquireWakeLock();
-    pollStatus();
-    return;
-  }
-  const saved = LS.get("activeJob", null);
-  if (!saved || !saved.jobId) return;
-  if (!$("apiKey").value.trim()){
-    $("settingsDetails").open = true;
-    showError("前回の生成ジョブが残っています。RunPod APIキーを入力すると続きを確認できます。");
-    return;
-  }
-  currentJob = saved.jobId;
-  jobStart = saved.startTime || Date.now();
-  jobAutoCancelMin = Number(saved.autoCancelMinutes) || Number($("autoCancelMin").value || 5);
-  $("autoCancelMin").value = jobAutoCancelMin;
-  if (saved.endpoint) $("endpointId").value = saved.endpoint;
-  balanceBefore = (saved.balanceBefore === undefined ? null : saved.balanceBefore);
-  lastSettings = saved.settings || null;
-  pendingMeta = saved.pendingMeta || null;
-  continuationSource = saved.continuationSource ||
-    (pendingMeta && pendingMeta.continuationSourceId
-      ? { id: pendingMeta.continuationSourceId, date: pendingMeta.continuationSourceDate || null }
-      : null);
-  updateContinuationNote();
-  if (pendingMeta && !pendingMeta.thumb && saved.thumbnail) pendingMeta.thumb = saved.thumbnail;
-  if (lastSettings) applySettings(lastSettings, true);
-  hideError();
-  $("generateBtn").disabled = true;
-  $("statusBox").style.display = "block";
-  const elapsed = (Date.now() - jobStart) / 1000;
-  const deadlinePassed = elapsed >= jobAutoCancelMin * 60;
-  // 期限切れでも、まず状態確認を優先する（完了済みなら結果を受け取る）。
-  // 実行中と分かった時点でタイマー側が自動キャンセルする。
-  deadlineCheckDone = !deadlinePassed;
-  $("statusText").textContent = deadlinePassed
-    ? "↩ 前回の生成を確認中…（自動停止の期限を過ぎています。まだ実行中ならキャンセルします）"
-    : "↩ 前回の生成の続きを確認中…";
   acquireWakeLock();
-  startTimers();
-  pollStatus();
+  if (!queueLoaded){ loadQueue(); return; }
+  renderQueue(); updateQueueStatusBox(); processQueue(); pollQueueJobs();
 }
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible"){ resumeActiveJob(); resumeActiveVoiceJob(); }
 });
+
+function queueSummaryText(item){
+  const m = item.meta || {}, s = item.settings || {};
+  const loras = (m.loras || []).map(l => l.name || l.id);
+  if (m.generic) loras.unshift("汎用NSFW");
+  return (m.width && m.height ? m.width + "×" + m.height : (s.resPreset || "—")) +
+    " ／ " + (m.seconds || s.seconds || "—") + "秒 ／ " +
+    ((m.mode || s.mode) === "face" ? "顔優先" : "高速") +
+    " ／ seed:" + (m.seed === undefined ? "—" : m.seed) +
+    " ／ " + (loras.length ? loras.join("、") : "LoRAなし");
+}
+function queueElapsedText(item){
+  const now = Date.now();
+  if (item.status === "waiting") return "追加から " + fmtTime((now - item.createdAt) / 1000);
+  if (item.status === "queued") return "キュー待ち " + fmtTime((now - (item.submitTime || now)) / 1000) + "（課金なし）";
+  if (item.status === "running" && item.progressStart){
+    const elapsed = (now - item.progressStart) / 1000;
+    const limit = (item.autoCancelMinutes || 5) * 60;
+    return "生成 " + fmtTime(elapsed) + " ／ 自動停止まで " + fmtTime(limit - elapsed) +
+      " ／ 推定 " + fmtJPY(elapsed * COST_PER_SEC);
+  }
+  if (item.status === "completed")
+    return (item.execSec ? "実行 " + fmtTime(item.execSec) + " ／ " : "") +
+      (item.costUSD !== null && item.costUSD !== undefined ? "コスト約 " + fmtMoney(item.costUSD) : "履歴に保存済み");
+  return "";
+}
+function renderQueue(){
+  const wrap = $("queueList"); if (!wrap) return;
+  const counts = {};
+  generationQueue.forEach(x => { counts[x.status] = (counts[x.status] || 0) + 1; });
+  $("queueSummary").textContent = generationQueue.length
+    ? "全" + generationQueue.length + "件：" +
+      Object.keys(QUEUE_STATUS_LABEL).filter(k => counts[k])
+        .map(k => QUEUE_STATUS_LABEL[k] + " " + counts[k]).join(" ／ ")
+    : "キューは空です。生成ボタンを押すとここに追加されます。";
+  wrap.innerHTML = "";
+  generationQueue.forEach((item, idx) => {
+    const div = document.createElement("div"); div.className = "queueItem";
+    div.innerHTML =
+      '<div class="head">' +
+        (item.thumb ? '<img alt="">' : '<div class="noThumb">🎬</div>') +
+        '<div class="info"><div class="t"></div><div class="s promptLine"></div>' +
+        '<div class="s metaLine"></div><div class="s elapsedLine"></div></div>' +
+        '<span class="badge"></span>' +
+      '</div>' +
+      '<div class="player"><video controls playsinline loop></video></div>' +
+      '<div class="qerr" style="display:none"></div>' +
+      '<div class="actions"></div>';
+    if (item.thumb) div.querySelector("img").src = item.thumb;
+    div.querySelector(".t").textContent =
+      "#" + (idx + 1) + " " + new Date(item.createdAt).toLocaleString("ja-JP");
+    div.querySelector(".promptLine").textContent =
+      (item.meta && (item.meta.promptJa || item.meta.promptEn || item.meta.prompt)) || "（プロンプトなし）";
+    div.querySelector(".metaLine").textContent = queueSummaryText(item);
+    const elapsedEl = div.querySelector(".elapsedLine");
+    elapsedEl.dataset.queueElapsed = item.id;
+    elapsedEl.textContent = queueElapsedText(item);
+    const badge = div.querySelector(".badge");
+    badge.textContent = QUEUE_STATUS_LABEL[item.status] || item.status;
+    badge.classList.add(item.status);
+    if (item.error){
+      const err = div.querySelector(".qerr");
+      err.style.display = "block"; err.textContent = item.error;
+    }
+    const actions = div.querySelector(".actions");
+    const addBtn = (label, fn, danger) => {
+      const b = document.createElement("button");
+      b.className = "btn-small" + (danger ? " btn-danger" : "");
+      b.textContent = label; b.addEventListener("click", fn);
+      actions.appendChild(b); return b;
+    };
+    if (item.status === "waiting"){
+      addBtn("↑ 上へ", () => moveQueueItem(item.id, -1));
+      addBtn("↓ 下へ", () => moveQueueItem(item.id, 1));
+      addBtn("削除", () => removeQueueItem(item.id), true);
+    }else if (QUEUE_ACTIVE.includes(item.status)){
+      addBtn("■ キャンセル", () => cancelQueueItem(item.id, false), true);
+    }else{
+      if (item.status === "completed"){
+        const player = div.querySelector(".player"), video = div.querySelector("video");
+        const playBtn = addBtn("▶ 再生", async () => {
+          if (player.classList.contains("open")){
+            video.pause(); video.removeAttribute("src"); video.load();
+            player.classList.remove("open"); playBtn.textContent = "▶ 再生";
+            const u = queueVideoUrls.get(item.id);
+            if (u){ URL.revokeObjectURL(u); queueVideoUrls.delete(item.id); }
+            return;
+          }
+          const blob = await getQueueResultBlob(item);
+          if (!blob){ alert("動画が見つかりません（履歴から削除された可能性があります）"); return; }
+          const url = URL.createObjectURL(blob);
+          queueVideoUrls.set(item.id, url);
+          video.src = url; player.classList.add("open");
+          playBtn.textContent = "■ 閉じる";
+          video.play().catch(() => {});
+        });
+        addBtn("⬇ ダウンロード", async () => {
+          const blob = await getQueueResultBlob(item);
+          if (!blob){ alert("動画が見つかりません"); return; }
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "wan-" + new Date(item.createdAt).toISOString().replace(/[:.]/g, "-") + ".mp4";
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+        });
+        if (item.meta && (item.meta.isContinuation || item.meta.continuationSourceId))
+          addBtn("🔗 前と結合", async () => {
+            const blob = await getQueueResultBlob(item);
+            if (!blob){ alert("動画が見つかりません"); return; }
+            lastConcat = {
+              prevId: item.meta.continuationSourceId, prevBlob: item.continuationPrevBlob || null,
+              newId: item.videoId, newBlob: blob
+            };
+            lastResultBlob = blob;
+            $("concatBtn").style.display = "block";
+            $("resultBox").style.display = "block";
+            concatContinuation();
+          });
+      }
+      if (item.settings) addBtn("設定を復元", () => applySettings(item.settings));
+      addBtn("削除", () => removeQueueItem(item.id), true);
+    }
+    wrap.appendChild(div);
+  });
+}
+async function getQueueResultBlob(item){
+  if (queueResultBlobs.has(item.id)) return queueResultBlobs.get(item.id);
+  if (item.videoId !== null && item.videoId !== undefined){
+    const rec = await idbGet(item.videoId).catch(() => null);
+    if (rec && rec.blob){ queueResultBlobs.set(item.id, rec.blob); return rec.blob; }
+  }
+  return null;
+}
+async function moveQueueItem(id, dir){
+  const idx = generationQueue.findIndex(x => x.id === id);
+  const to = idx + dir;
+  if (idx < 0 || to < 0 || to >= generationQueue.length) return;
+  if (generationQueue[idx].status !== "waiting" || generationQueue[to].status !== "waiting") return;
+  [generationQueue[idx], generationQueue[to]] = [generationQueue[to], generationQueue[idx]];
+  renderQueue(); updateQueueStatusBox();
+  await persistQueue();
+}
+async function removeQueueItem(id){
+  const item = generationQueue.find(x => x.id === id);
+  if (!item) return;
+  if (QUEUE_ACTIVE.includes(item.status)){ await cancelQueueItem(id, false); return; }
+  generationQueue = generationQueue.filter(x => x.id !== id);
+  queueResultBlobs.delete(id);
+  const u = queueVideoUrls.get(id);
+  if (u){ URL.revokeObjectURL(u); queueVideoUrls.delete(id); }
+  await deleteQueueItemRecord(id);
+  renderQueue(); updateQueueStatusBox(); processQueue();
+}
+$("queueClearDone").addEventListener("click", async () => {
+  const done = generationQueue.filter(x => ["completed","failed","cancelled"].includes(x.status));
+  generationQueue = generationQueue.filter(x => !done.includes(x));
+  for (const item of done){
+    queueResultBlobs.delete(item.id);
+    await deleteQueueItemRecord(item.id);
+  }
+  renderQueue(); updateQueueStatusBox();
+});
+$("queueConcurrency").addEventListener("change", () => { saveSettings(); processQueue(); });
+
+function updateQueueStatusBox(){
+  const active = generationQueue.filter(x => QUEUE_ACTIVE.includes(x.status));
+  const waiting = generationQueue.filter(x => x.status === "waiting");
+  const box = $("statusBox");
+  if (!active.length && !waiting.length){
+    box.style.display = "none";
+    clearInterval(queueTickTimer); queueTickTimer = null;
+    if (!voiceJob) releaseWakeLock();
+    return;
+  }
+  box.style.display = "block";
+  const running = active.filter(x => x.status === "running").length;
+  const queued = active.filter(x => x.status !== "running").length;
+  $("statusText").textContent =
+    "📋 生成中 " + running + "件 ／ 送信・キュー待ち " + queued + "件 ／ 待機中 " + waiting.length + "件" +
+    "（画像やプロンプトを変えて追加できます）";
+  acquireWakeLock();
+  if (!queueTickTimer) queueTickTimer = setInterval(tickQueue, 1000);
+  tickQueue();
+}
+function tickQueue(){
+  const now = Date.now();
+  let oldest = null, remainMin = null, cost = 0;
+  generationQueue.forEach(item => {
+    const el = document.querySelector('[data-queue-elapsed="' + item.id + '"]');
+    if (el) el.textContent = queueElapsedText(item);
+    if (item.status === "running" && item.progressStart){
+      const elapsed = (now - item.progressStart) / 1000;
+      const limit = (item.autoCancelMinutes || 5) * 60;
+      cost += elapsed * COST_PER_SEC;
+      if (oldest === null || elapsed > oldest) oldest = elapsed;
+      if (remainMin === null || limit - elapsed < remainMin) remainMin = limit - elapsed;
+      if (elapsed >= limit) cancelQueueItem(item.id, true);
+    }
+  });
+  $("elapsedVal").textContent = oldest === null ? "0:00" : fmtTime(oldest);
+  $("remainVal").textContent = remainMin === null ? "—" : fmtTime(remainMin);
+  $("costVal").innerHTML = fmtJPY(cost) + '<div class="note">' + fmtUSD(cost) + "</div>";
+  $("progressBar").style.width = oldest === null ? "10%" : Math.min(95, 10 + oldest / 300 * 85) + "%";
+  if (!queueHasActive()) updateQueueStatusBox();
+}
 
 async function startGeneration(override){
   hideError();
@@ -817,25 +1097,27 @@ async function startGeneration(override){
   if (!imageData){ alert("画像を選んでください"); return; }
   const prompt = buildFinalPrompt();
   if (!prompt){ alert("プロンプトを入力してください"); return; }
+  await loadQueue();
 
   const settings = collectSettings();
   if (override) Object.assign(settings, override);
-  const dims = computeDims();
+  const imgSnapshot = { base64: imageData.base64, w: imageData.w, h: imageData.h, thumb: imageData.thumb };
+  const dims = computeDims(settings.resPreset, imgSnapshot);
   const seed = settings.seed !== "" && settings.seed !== null && settings.seed !== undefined
     ? Number(settings.seed) : Math.floor(Math.random() * 2**31);
   $("seed").value = seed;
+  settings.seed = String(seed);
 
   const pairs = [];
   if (settings.generic) pairs.push({
     high:"NSFW-22-H-e8.safetensors", low:"NSFW-22-L-e8.safetensors",
     high_weight: settings.genericHigh, low_weight: settings.genericLow
   });
-  selectedLoras().forEach(l => pairs.push({
-    high:l.high, low:l.low, high_weight:l.hw, low_weight:l.lw
-  }));
-
+  (settings.loras || []).forEach(sel => {
+    const l = LORAS.find(x => x.id === sel.id);
+    if (l) pairs.push({ high:l.high, low:l.low, high_weight:sel.hw, low_weight:sel.lw });
+  });
   const input = {
-    image_base64: imageData.base64,
     prompt,
     width: dims.width, height: dims.height,
     length: settings.seconds * 16 + 1,
@@ -844,152 +1126,228 @@ async function startGeneration(override){
     seed,
     lora_pairs: pairs
   };
-  if (settings.negative.trim()) input.negative_prompt = settings.negative.trim();
+  if (settings.negative && settings.negative.trim()) input.negative_prompt = settings.negative.trim();
 
-  lastSettings = Object.assign({}, settings, { seed: String(seed) });
-  pendingMeta = {
-    prompt: prompt, promptJa: settings.promptJa, promptEn: settings.promptEn,
-    seed: seed, width: dims.width, height: dims.height,
-    resPreset: settings.resPreset, seconds: settings.seconds, mode: settings.mode,
-    generic: settings.generic,
-    loras: selectedLoras().map(l => ({id:l.id, name:l.name, hw:l.hw, lw:l.lw})),
-    settings: lastSettings,
-    thumb: imageData ? imageData.thumb : null,
-    continuationSourceId: continuationSource ? continuationSource.id : null,
-    isContinuation: !!continuationSource,
-    continuationSourceDate: continuationSource ? continuationSource.date : null
+  const item = {
+    id: "q-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8),
+    createdAt: Date.now(),
+    status: "waiting", jobId: null,
+    endpoint: $("endpointId").value.trim(),
+    submitTime: null, progressStart: null,
+    autoCancelMinutes: Number($("autoCancelMin").value || 5),
+    balanceBefore: null,
+    settings: settings,
+    meta: {
+      prompt: prompt, promptJa: settings.promptJa, promptEn: settings.promptEn,
+      seed: seed, width: dims.width, height: dims.height,
+      resPreset: settings.resPreset, seconds: settings.seconds, mode: settings.mode,
+      generic: settings.generic,
+      loras: (settings.loras || []).map(sel => {
+        const l = LORAS.find(x => x.id === sel.id);
+        return { id: sel.id, name: l ? l.name : sel.id, hw: sel.hw, lw: sel.lw };
+      }),
+      settings: settings,
+      thumb: imgSnapshot.thumb,
+      continuationSourceId: continuationSource ? continuationSource.id : null,
+      isContinuation: !!continuationSource,
+      continuationSourceDate: continuationSource ? continuationSource.date : null
+    },
+    input: input,
+    imageBlob: dataUrlToBlob("data:image/jpeg;base64," + imgSnapshot.base64),
+    _imageBase64: imgSnapshot.base64,
+    thumb: imgSnapshot.thumb,
+    continuationSource: continuationSource ? Object.assign({}, continuationSource) : null,
+    continuationPrevBlob: continuationSourceBlob || null,
+    error: null, videoId: null, execSec: null, costUSD: null
   };
-  balanceBefore = await fetchBalance();
+  generationQueue.push(item);
+  lastSettings = settings;
+  const saved = await persistQueueItem(item);
+  if (!saved) showError("⚠ キューを端末に保存できませんでした。このページを開いている間は生成できますが、再読み込みすると待機中の項目が消える可能性があります。");
+  clearContinuationSource();
+  renderQueue(); updateQueueStatusBox();
+  $("queueSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  processQueue();
+}
 
-  $("generateBtn").disabled = true;
-  $("statusBox").style.display = "block";
-  $("statusText").textContent = "ジョブを送信中…";
-  $("progressBar").style.width = "5%";
+async function processQueue(){
+  if (queueProcessing || !queueLoaded) return;
+  if (!$("apiKey").value.trim()){ updateQueueStatusBox(); return; }
+  queueProcessing = true;
   try{
-    const res = await fetch(jobUrl("/run"), { method:"POST", headers: rpHeaders(), body: JSON.stringify({input}) });
-    const data = await res.json();
-    if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0, 500));
-    currentJob = data.id;
-    jobStart = Date.now();
-    jobAutoCancelMin = Number($("autoCancelMin").value || 5);
-    deadlineCheckDone = true;
-    saveActiveJob();
-    acquireWakeLock();
-    startTimers();
-    pollStatus();
-  }catch(e){
-    $("generateBtn").disabled = false;
-    $("statusBox").style.display = "none";
-    showError("生成の開始に失敗しました。\n" + e.message +
-      "\n\n※CORSエラー（Failed to fetch）の場合は、ホスティング方法やブラウザ側の制限を確認してください（README参照）。");
+    while (true){
+      const activeCount = generationQueue.filter(x => QUEUE_ACTIVE.includes(x.status)).length;
+      if (activeCount >= queueConcurrency()) break;
+      const item = generationQueue.find(x => x.status === "waiting");
+      if (!item) break;
+      await submitQueueItem(item);
+    }
+  }finally{
+    queueProcessing = false;
+    renderQueue(); updateQueueStatusBox();
+    if (generationQueue.some(x => QUEUE_ACTIVE.includes(x.status))) scheduleQueuePoll(1000);
   }
 }
-
-function startTimers(){
-  clearInterval(tickTimer);
-  tickTimer = setInterval(() => {
-    const elapsed = (Date.now() - jobStart) / 1000;
-    const limit = jobAutoCancelMin * 60; // 絶対時刻(jobStart)基準なのでバックグラウンド時間も数える
-    $("elapsedVal").textContent = fmtTime(elapsed);
-    $("remainVal").textContent = fmtTime(limit - elapsed);
-    const cost = elapsed * COST_PER_SEC;
-    $("costVal").innerHTML = fmtJPY(cost) + '<div class="note">' + fmtUSD(cost) + "</div>";
-    $("progressBar").style.width = Math.min(95, 5 + elapsed / limit * 90) + "%";
-    if (elapsed >= limit && currentJob && deadlineCheckDone){
-      $("statusText").textContent = "⏰ 自動キャンセル中（上限時間に到達）…";
-      cancelJob(true);
-    }
-  }, 1000);
-}
-
-async function pollStatus(){
-  clearTimeout(pollTimer);
-  if (!currentJob || pollInFlight) return;
-  pollInFlight = true;
+async function submitQueueItem(item){
+  item.status = "submitting";
+  item.endpoint = item.endpoint || $("endpointId").value.trim();
+  renderQueue(); updateQueueStatusBox();
+  await persistQueueItem(item);
   try{
-    const res = await fetch(jobUrl("/status/" + currentJob), { headers: rpHeaders() });
+    if (!item.input) throw new Error("送信データがありません");
+    const imageBase64 = item._imageBase64 ||
+      (item.imageBlob ? await blobToBase64(item.imageBlob) : null);
+    if (!imageBase64) throw new Error("入力画像が保存されていません");
+    item._imageBase64 = imageBase64;
+    item.balanceBefore = await fetchBalance();
+    const input = Object.assign({}, item.input, { image_base64: imageBase64 });
+    const res = await fetch(queueItemUrl("/run", item), {
+      method:"POST", headers: rpHeaders(), body: JSON.stringify({ input })
+    });
     const data = await res.json();
-    const st = data.status;
-    if (st === "IN_QUEUE"){ deadlineCheckDone = true; $("statusText").textContent = "⏳ キュー待ち（ワーカー起動中かも）…"; }
-    else if (st === "IN_PROGRESS"){ deadlineCheckDone = true; $("statusText").textContent = "🎬 生成中…"; }
-    else if (st === "COMPLETED"){ pollInFlight = false; await finishJob(data); return; }
-    else if (st === "FAILED" || st === "CANCELLED" || st === "TIMED_OUT"){
-      endJobUI();
-      showError((st === "FAILED" ? "生成に失敗しました。" : "ジョブが終了しました（" + st + "）。") +
-        (data.error ? "\n\n" + data.error : ""));
-      fetchBalance();
-      pollInFlight = false;
-      return;
+    if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0, 500));
+    item.jobId = data.id;
+    item.status = "queued";
+    item.submitTime = Date.now();
+    item.progressStart = null;
+    item.error = null;
+  }catch(e){
+    item.status = "failed";
+    item.error = "生成の開始に失敗しました。\n" + e.message +
+      "\n\n※CORSエラー（Failed to fetch）の場合は、ホスティング方法やブラウザ側の制限を確認してください（README参照）。";
+    showError(item.error);
+  }
+  await persistQueueItem(item);
+  renderQueue(); updateQueueStatusBox();
+}
+function scheduleQueuePoll(ms){
+  clearTimeout(queuePollTimer);
+  queuePollTimer = setTimeout(pollQueueJobs, ms || 5000);
+}
+async function pollQueueJobs(){
+  clearTimeout(queuePollTimer);
+  if (queuePollInFlight) return;
+  const targets = generationQueue.filter(x =>
+    (x.status === "queued" || x.status === "running") && x.jobId);
+  if (!targets.length){ processQueue(); return; }
+  if (!$("apiKey").value.trim()) return;
+  queuePollInFlight = true;
+  try{
+    for (const item of targets){
+      if (!generationQueue.includes(item)) continue;
+      try{
+        const res = await fetch(queueItemUrl("/status/" + item.jobId, item), { headers: rpHeaders() });
+        const data = await res.json();
+        const st = data.status;
+        if (st === "IN_QUEUE"){
+          if (item.status !== "queued"){ item.status = "queued"; await persistQueueItem(item); }
+        }else if (st === "IN_PROGRESS"){
+          if (!item.progressStart) item.progressStart = Date.now();
+          if (item.status !== "running"){ item.status = "running"; await persistQueueItem(item); }
+        }else if (st === "COMPLETED"){
+          await finishQueueItem(item, data);
+        }else if (st === "FAILED" || st === "CANCELLED" || st === "TIMED_OUT"){
+          item.status = st === "CANCELLED" ? "cancelled" : "failed";
+          item.error = (st === "FAILED" ? "生成に失敗しました。" : "ジョブが終了しました（" + st + "）。") +
+            (data.error ? "\n\n" + data.error : "");
+          await persistQueueItem(item);
+          showError(item.error);
+          fetchBalance();
+        }
+      }catch(e){ /* 一時的な通信エラーは次のポーリングで回復を試みる */ }
     }
-  }catch(e){ /* 一時的な通信エラーは次のポーリングで回復を試みる */ }
-  pollInFlight = false;
-  if (currentJob) pollTimer = setTimeout(pollStatus, 5000);
+  }finally{
+    queuePollInFlight = false;
+    renderQueue(); updateQueueStatusBox();
+    processQueue();
+    if (generationQueue.some(x => x.status === "queued" || x.status === "running"))
+      scheduleQueuePoll(5000);
+  }
 }
-
-function endJobUI(){
-  currentJob = null;
-  clearActiveJob();
-  if (!voiceJob) releaseWakeLock(); // 声生成が続いていればWake Lockは維持
-  clearTimeout(pollTimer); clearInterval(tickTimer);
-  $("generateBtn").disabled = false;
-  $("statusBox").style.display = "none";
-}
-
-async function cancelJob(auto){
-  if (!currentJob) return;
-  const id = currentJob;
-  try{ await fetch(jobUrl("/cancel/" + id), { method:"POST", headers: rpHeaders() }); }catch(e){}
-  endJobUI();
-  showError(auto ? "上限時間に達したため自動キャンセルしました。課金を止めています。初回生成の場合は設定で上限を延ばしてください。"
-                 : "キャンセルしました。");
+async function cancelQueueItem(id, auto){
+  const item = generationQueue.find(x => x.id === id);
+  if (!item || item._cancelling || ["completed","failed","cancelled"].includes(item.status)) return;
+  item._cancelling = true;
+  if (item.jobId){
+    try{ await fetch(queueItemUrl("/cancel/" + item.jobId, item), { method:"POST", headers: rpHeaders() }); }catch(e){}
+  }
+  item.status = "cancelled";
+  item.error = auto
+    ? "生成開始から上限時間に達したため自動キャンセルしました。課金を止めています。初回生成の場合は設定で上限を延ばしてください。"
+    : "キャンセルしました。";
+  await persistQueueItem(item);
+  showError(item.error);
+  renderQueue(); updateQueueStatusBox();
   fetchBalance();
+  processQueue();
+}
+async function cancelJob(auto){
+  const targets = generationQueue.filter(x => QUEUE_ACTIVE.includes(x.status));
+  for (const item of targets) await cancelQueueItem(item.id, auto);
 }
 $("cancelBtn").addEventListener("click", () => cancelJob(false));
 $("generateBtn").addEventListener("click", () => startGeneration());
 
-async function finishJob(data){
+async function finishQueueItem(item, data){
   const out = data.output || {};
   const b64 = out.video || out.video_base64 || (out.output && out.output.video);
-  const contSourceId = pendingMeta ? pendingMeta.continuationSourceId : null;
-  const contPrevBlob = continuationSourceBlob;
-  const wasContinuation = !!(pendingMeta && (pendingMeta.isContinuation || pendingMeta.continuationSourceId));
-  endJobUI();
-  if (!b64){ showError("完了しましたが動画データが見つかりません。\n" + JSON.stringify(out).slice(0, 500)); return; }
+  item.execSec = data.executionTime ? data.executionTime / 1000 : null;
+  if (!b64){
+    item.status = "failed";
+    item.error = "完了しましたが動画データが見つかりません。\n" + JSON.stringify(out).slice(0, 500);
+    await persistQueueItem(item);
+    showError(item.error);
+    return;
+  }
   const bin = atob(b64), bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const videoBlob = new Blob([bytes], {type:"video/mp4"});
+  const videoBlob = new Blob([bytes], { type:"video/mp4" });
+  queueResultBlobs.set(item.id, videoBlob);
+  item.status = "completed";
+  item.error = null;
+  item.imageBlob = null; item.input = null; delete item._imageBase64; // 完了後は入力画像を保持しない
+  item.completedAt = Date.now();
+
+  const balanceAfter = await fetchBalance();
+  let costUSD = item.execSec ? item.execSec * COST_PER_SEC : null;
+  const otherActive = generationQueue.some(x => x !== item && QUEUE_ACTIVE.includes(x.status));
+  if (!otherActive && item.balanceBefore !== null && item.balanceBefore !== undefined && balanceAfter !== null){
+    const diff = item.balanceBefore - balanceAfter;
+    if (diff >= 0) costUSD = diff;
+  }
+  item.costUSD = costUSD;
+
+  pendingMeta = item.meta;
+  lastSettings = item.settings;
+  const savedId = await saveVideoHistory(videoBlob, costUSD, item.execSec, item.meta, item.settings);
+  item.videoId = savedId;
+  if (!savedId) addHistory(item.settings, item.thumb);
+  await persistQueueItem(item);
+
+  // 最新の完了動画を生成結果欄にも表示する
   lastResultBlob = videoBlob;
   const url = URL.createObjectURL(videoBlob);
   $("resultVideo").src = url;
   $("downloadLink").href = url;
   $("downloadLink").download = "wan-" + new Date().toISOString().replace(/[:.]/g, "-") + ".mp4";
   $("resultBox").style.display = "block";
-
-  const execSec = data.executionTime ? data.executionTime / 1000 : null;
-  const balanceAfter = await fetchBalance();
-  let info = "シード: " + (lastSettings ? lastSettings.seed : "—");
-  if (execSec) info += " ／ 実行時間: " + fmtTime(execSec);
-  let costUSD = null;
-  if (balanceBefore !== null && balanceAfter !== null){
-    const diff = balanceBefore - balanceAfter;
-    costUSD = diff;
-    info += " ／ 実コスト: " + fmtMoney(diff);
-    info += " ／ 残高: " + fmtJPY(balanceBefore) + " → " + fmtJPY(balanceAfter) +
-            "（" + fmtUSD(balanceBefore) + " → " + fmtUSD(balanceAfter) + "）";
-  }
+  let info = "シード: " + (item.settings ? item.settings.seed : "—");
+  if (item.execSec) info += " ／ 実行時間: " + fmtTime(item.execSec);
+  if (costUSD !== null) info += " ／ コスト約: " + fmtMoney(costUSD);
+  if (balanceAfter !== null) info += " ／ 残高: " + fmtJPY(balanceAfter) + "（" + fmtUSD(balanceAfter) + "）";
   $("resultInfo").textContent = info;
-  lastSeed = lastSettings ? Number(lastSettings.seed) : null;
+  lastSeed = item.settings ? Number(item.settings.seed) : null;
   LS.set("lastSeed", lastSeed);
-
-  const savedId = await saveVideoHistory(videoBlob, costUSD, execSec);
-  if (!savedId) addHistory(lastSettings, imageData ? imageData.thumb : null); // IndexedDB不可時のみ旧形式へ
-  lastResultRec = Object.assign({}, pendingMeta || {}, {
-    id: savedId, date: new Date().toISOString(), blob: videoBlob,
-    settings: lastSettings, thumb: pendingMeta ? pendingMeta.thumb : null
+  lastResultRec = Object.assign({}, item.meta || {}, {
+    id: savedId, date: new Date(item.completedAt).toISOString(), blob: videoBlob,
+    settings: item.settings, thumb: item.thumb
   });
-  // 続き生成だった場合は「前の動画と結合」を提案する
-  if (wasContinuation && (contSourceId !== null && contSourceId !== undefined || contPrevBlob)){
-    lastConcat = { prevId: contSourceId, prevBlob: contPrevBlob, newId: savedId, newBlob: videoBlob };
+  const wasContinuation = !!(item.meta && (item.meta.isContinuation || item.meta.continuationSourceId));
+  if (wasContinuation && ((item.meta.continuationSourceId !== null && item.meta.continuationSourceId !== undefined) || item.continuationPrevBlob)){
+    lastConcat = {
+      prevId: item.meta.continuationSourceId, prevBlob: item.continuationPrevBlob || null,
+      newId: savedId, newBlob: videoBlob
+    };
     $("concatBtn").style.display = "block";
     $("concatStatus").textContent = "↪ 続きの生成が完了しました。「前の動画と結合」で1本につなげられます。";
   }else{
@@ -997,17 +1355,16 @@ async function finishJob(data){
     $("concatBtn").style.display = "none";
     $("concatStatus").textContent = "";
   }
-  clearContinuationSource();
   beep();
-  $("resultBox").scrollIntoView({behavior:"smooth"});
-
-  if ($("clearImageAfter").checked){
+  if ($("clearImageAfter").checked && imageData && item.thumb && imageData.thumb === item.thumb){
     clearImage();
     $("hiresNote").textContent = "入力画像は消去済みです。高解像度再生成には同じ画像をもう一度選んでください（設定とシードは保持されています）。";
-  } else {
+  }else{
     $("hiresNote").textContent = "";
   }
+  renderQueue(); updateQueueStatusBox();
 }
+
 
 $("hiresBtn").addEventListener("click", () => {
   if (!lastSettings){ alert("先に一度生成してください"); return; }
@@ -1053,7 +1410,7 @@ $("slotSave").addEventListener("click", () => {
 
 // ---------- 動画履歴（IndexedDB） ----------
 // mp4本体はlocalStorageに入らないためIndexedDBに保存する。動画はこの端末内のみ。
-const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "inputImage", IDB_VOICE_STORE = "voice";
+const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "inputImage", IDB_VOICE_STORE = "voice", IDB_QUEUE_STORE = "queue";
 let idbPromise = null;
 const activeVideoUrls = new Map();
 let lastResultBlob = null;
@@ -1072,7 +1429,7 @@ function idbOpen(){
   if (!window.indexedDB) return Promise.reject(new Error("IndexedDBが使えません"));
   if (idbPromise) return idbPromise;
   idbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 3); // v3: voiceストア追加（既存ストアは保持）
+    const req = indexedDB.open(IDB_NAME, 4); // v4: queueストア追加（既存ストアは保持）
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)){
@@ -1084,6 +1441,9 @@ function idbOpen(){
       }
       if (!db.objectStoreNames.contains(IDB_VOICE_STORE)){
         db.createObjectStore(IDB_VOICE_STORE, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(IDB_QUEUE_STORE)){
+        db.createObjectStore(IDB_QUEUE_STORE, { keyPath: "id" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -1190,19 +1550,20 @@ async function updateStorageInfo(count, totalBytes){
   el.textContent = text;
 }
 
-async function saveVideoHistory(blob, costUSD, execSec){
-  const meta = pendingMeta || {};
+async function saveVideoHistory(blob, costUSD, execSec, metaOverride, settingsOverride){
+  const meta = metaOverride || pendingMeta || {};
+  const settingsForHistory = settingsOverride || meta.settings || settingsForHistory;
   const rec = {
     date: new Date().toISOString(),
     blob: blob,
     size: blob.size,
-    prompt: meta.prompt || (lastSettings ? (lastSettings.promptEn || lastSettings.promptJa || "") : ""),
+    prompt: meta.prompt || (settingsForHistory ? (settingsForHistory.promptEn || settingsForHistory.promptJa || "") : ""),
     promptJa: meta.promptJa || "", promptEn: meta.promptEn || "",
-    seed: meta.seed !== undefined ? meta.seed : (lastSettings ? Number(lastSettings.seed) : null),
+    seed: meta.seed !== undefined ? meta.seed : (settingsForHistory ? Number(settingsForHistory.seed) : null),
     width: meta.width || null, height: meta.height || null,
-    resPreset: meta.resPreset || (lastSettings ? lastSettings.resPreset : null),
-    seconds: meta.seconds || (lastSettings ? lastSettings.seconds : null),
-    mode: meta.mode || (lastSettings ? lastSettings.mode : null),
+    resPreset: meta.resPreset || (settingsForHistory ? settingsForHistory.resPreset : null),
+    seconds: meta.seconds || (settingsForHistory ? settingsForHistory.seconds : null),
+    mode: meta.mode || (settingsForHistory ? settingsForHistory.mode : null),
     generic: !!meta.generic,
     loras: meta.loras || [],
     costUSD: (costUSD === null || costUSD === undefined) ? null : costUSD,
@@ -1210,7 +1571,7 @@ async function saveVideoHistory(blob, costUSD, execSec){
     fxRate: jpyRate(),
     execSec: execSec || null,
     thumb: meta.thumb || null,
-    settings: meta.settings || lastSettings || null,
+    settings: meta.settings || settingsForHistory || null,
     isContinuation: !!(meta.isContinuation || meta.continuationSourceId),
     continuationSourceId: meta.continuationSourceId || null
   };
@@ -1702,7 +2063,7 @@ function startVoiceTimers(){
 function endVoiceJobUI(){
   voiceJob = null;
   clearActiveVoiceJob();
-  if (!currentJob) releaseWakeLock();
+  if (!queueHasActive()) releaseWakeLock();
   clearTimeout(voicePollTimer); clearInterval(voiceTickTimer);
   $("voiceGenerateBtn").disabled = false;
   $("voiceStatusBox").style.display = "none";
@@ -1848,7 +2209,7 @@ function updateContinuationNote(){
     "↪ 続き生成モード：" + (continuationSource.date
       ? new Date(continuationSource.date).toLocaleString("ja-JP") + " の動画"
       : "選択した動画") +
-    "の最終フレームを入力画像にしました。プロンプトや設定を編集して「生成する」を押してください。完了後に前の動画と結合できます。";
+    "の最終フレームを入力画像にしました。プロンプトや設定を編集して「キューに追加して生成」を押してください。完了後に前の動画と結合できます。";
   box.style.display = "block";
 }
 function clearContinuationSource(){
@@ -1907,7 +2268,7 @@ async function extractLastFrame(blob){
   }
 }
 async function startContinuation(blob, rec){
-  if (currentJob){ alert("生成中です。完了してから続きを作ってください"); return; }
+  // 生成中でも続きをキューに追加できる（入力画像と設定は追加時点で固定される）
   try{
     const frame = await extractLastFrame(blob);
     imageSelectionVersion++;
