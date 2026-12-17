@@ -70,6 +70,9 @@ input[type=file]{display:none}
 #errorBox{display:none;background:#3a1a20;border:1px solid #7a2b3a;color:#ffb3c0;border-radius:10px;padding:12px;white-space:pre-wrap;word-break:break-all;font-size:13px;margin-top:10px;max-height:240px;overflow:auto}
 #resultBox{display:none}
 #resultVideo{width:100%;border-radius:12px;background:#000}
+#sfxPanel{display:none;margin-top:12px;padding:12px;border:1px solid #444;border-radius:12px}
+#sfxPanel label{display:block;margin:10px 0 4px}
+#sfxPanel input[type=range]{width:100%}
 .listItem{display:flex;gap:10px;align-items:center;border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:8px;background:var(--card2)}
 .listItem img{width:44px;height:44px;object-fit:cover;border-radius:8px;background:#000}
 .listItem .info{flex:1;min-width:0}
@@ -230,8 +233,33 @@ input[type=file]{display:none}
   <div class="row">
     <a id="downloadLink" download="wan-video.mp4" style="flex:1"><button style="width:100%">⬇ ダウンロード</button></a>
     <button id="hiresBtn" style="flex:1">⬆ 同じ設定で高解像度再生成</button>
+    <button id="resultSfxBtn" style="flex:1">🔊 効果音をつける</button>
   </div>
   <p class="note" id="hiresNote"></p>
+</section>
+
+
+<section id="sfxPanel">
+  <h2>🔊 効果音をつける</h2>
+  <p class="note" id="sfxTargetInfo"></p>
+  <label>効果音ファイル（mp3 / wav / m4a）</label>
+  <input type="file" id="sfxFile" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg">
+  <label>音量 <span id="sfxVolVal">80%</span></label>
+  <input type="range" id="sfxVolume" min="0" max="150" value="80">
+  <label>開始タイミング（動画開始から何秒後）</label>
+  <input type="number" id="sfxOffset" min="0" step="0.1" value="0">
+  <label><input type="checkbox" id="sfxLoop"> ループ再生する</label>
+  <label><input type="checkbox" id="sfxFade" checked> 最後にフェードアウトする</label>
+  <p class="note">合成は動画の長さだけリアルタイムでかかります（5秒動画なら約5秒）。合成中はこの画面を開いたままにしてください。音はこの端末内だけで処理されます。</p>
+  <p class="note" id="sfxStatus"></p>
+  <div class="row">
+    <button id="sfxMergeBtn" style="flex:1">合成する</button>
+    <button id="sfxCancelBtn" style="flex:0 0 auto">閉じる</button>
+  </div>
+  <div id="sfxResult" style="display:none;margin-top:12px">
+    <video id="sfxResultVideo" controls playsinline loop style="width:100%;border-radius:12px;background:#000"></video>
+    <a id="sfxDownload" download="wan-video-sfx.mp4"><button style="width:100%;margin-top:8px">⬇ 音付き動画をダウンロード</button></a>
+  </div>
 </section>
 
 <section>
@@ -828,6 +856,7 @@ async function finishJob(data){
   const bin = atob(b64), bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   const videoBlob = new Blob([bytes], {type:"video/mp4"});
+  lastResultBlob = videoBlob;
   const url = URL.createObjectURL(videoBlob);
   $("resultVideo").src = url;
   $("downloadLink").href = url;
@@ -909,7 +938,9 @@ $("slotSave").addEventListener("click", () => {
 // mp4本体はlocalStorageに入らないためIndexedDBに保存する。動画はこの端末内のみ。
 const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "inputImage";
 let idbPromise = null;
-const activeVideoUrls = new Map(); // id -> object URL（再生中のみ保持し、閉じたら解放）
+const activeVideoUrls = new Map();
+let lastResultBlob = null;
+let sfxTarget = null; // {blob, rec} 合成対象 // id -> object URL（再生中のみ保持し、閉じたら解放）
 
 function idbOpen(){
   if (!window.indexedDB) return Promise.reject(new Error("IndexedDBが使えません"));
@@ -1070,7 +1101,7 @@ function revokeVideoUrl(id){
   if (url){ URL.revokeObjectURL(url); activeVideoUrls.delete(id); }
 }
 function videoFileName(rec){
-  return "wan-" + String(rec.date || new Date().toISOString()).replace(/[:.]/g, "-") + ".mp4";
+  return "wan-" + String(rec.date || new Date().toISOString()).replace(/[:.]/g, "-") + (rec.hasAudio ? "-sfx" : "") + "." + (rec.ext || "mp4");
 }
 function loraSummary(rec){
   const names = (rec.loras || []).map(l => l.name || l.id);
@@ -1115,6 +1146,7 @@ async function renderVideoHistory(){
       '<div class="actions">' +
         '<button class="btn-small playBtn">▶ 再生</button>' +
         '<button class="btn-small dlBtn">⬇ ダウンロード</button>' +
+         '<button class="btn-small sfxBtn">🔊 効果音</button>' +
         '<button class="btn-small restoreBtn">設定を復元</button>' +
         '<button class="btn-small delBtn">削除</button>' +
       '</div>';
@@ -1124,7 +1156,7 @@ async function renderVideoHistory(){
     div.querySelector(".metaLine").textContent =
       (rec.width && rec.height ? rec.width + "×" + rec.height : (rec.resPreset ? rec.resPreset : "—")) +
       " ／ " + (rec.seconds || "—") + "秒 ／ seed:" + (rec.seed === null || rec.seed === undefined ? "—" : rec.seed) +
-      " ／ " + loraSummary(rec) + " ／ " + fmtBytes(rec.size || (rec.blob ? rec.blob.size : 0)) + cost;
+      " ／ " + loraSummary(rec) + (rec.hasAudio ? " ／ 🔊音付き" : "") + " ／ " + fmtBytes(rec.size || (rec.blob ? rec.blob.size : 0)) + cost;
 
     const player = div.querySelector(".player");
     const video = div.querySelector("video");
@@ -1153,6 +1185,10 @@ async function renderVideoHistory(){
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     });
+    div.querySelector(".sfxBtn").addEventListener("click", () => {
+      if (!rec.blob){ alert("動画データが見つかりません"); return; }
+      openSfxPanel(rec.blob, rec);
+    });
     const restoreBtn = div.querySelector(".restoreBtn");
     if (rec.settings) restoreBtn.addEventListener("click", () => applySettings(rec.settings));
     else restoreBtn.disabled = true;
@@ -1166,6 +1202,152 @@ async function renderVideoHistory(){
   });
   renderHistory(); // 旧形式（設定のみ）履歴も併せて表示
 }
+
+
+// ---------- 効果音合成（ブラウザ内・リアルタイム） ----------
+// ffmpeg.wasmは容量が大きくAndroidで不安定なため、canvas.captureStream +
+// WebAudio + MediaRecorderで合成する。出力はmp4優先、不可ならwebm。
+function openSfxPanel(blob, rec){
+  sfxTarget = { blob, rec: rec || null };
+  $("sfxTargetInfo").textContent = "対象: " + (rec ? new Date(rec.date).toLocaleString("ja-JP") + " の動画" : "生成結果の動画") +
+    "（" + fmtBytes(blob.size) + "）";
+  $("sfxStatus").textContent = "";
+  $("sfxResult").style.display = "none";
+  $("sfxPanel").style.display = "block";
+  $("sfxPanel").scrollIntoView({behavior:"smooth"});
+}
+$("resultSfxBtn").addEventListener("click", () => {
+  if (!lastResultBlob){ alert("先に動画を生成してください"); return; }
+  openSfxPanel(lastResultBlob, null);
+});
+$("sfxCancelBtn").addEventListener("click", () => { $("sfxPanel").style.display = "none"; });
+$("sfxVolume").addEventListener("input", () => { $("sfxVolVal").textContent = $("sfxVolume").value + "%"; });
+
+function pickRecorderMime(){
+  const cands = [
+    'video/mp4;codecs="avc1.640028,mp4a.40.2"', "video/mp4",
+    'video/webm;codecs="vp9,opus"', 'video/webm;codecs="vp8,opus"', "video/webm"
+  ];
+  for (const m of cands){
+    try{ if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m; }catch(e){}
+  }
+  return "";
+}
+
+async function mergeSfx(){
+  if (!sfxTarget){ alert("対象の動画がありません"); return; }
+  const file = $("sfxFile").files[0];
+  if (!file){ alert("効果音ファイルを選んでください"); return; }
+  if (!window.MediaRecorder){ alert("このブラウザは動画合成（MediaRecorder）に対応していません"); return; }
+  const btn = $("sfxMergeBtn"); btn.disabled = true;
+  const status = t => { $("sfxStatus").textContent = t; };
+  let videoUrl = null, actx = null;
+  try{
+    status("効果音を読み込み中…");
+    actx = new (window.AudioContext || window.webkitAudioContext)();
+    const audioBuf = await actx.decodeAudioData(await file.arrayBuffer());
+
+    const video = document.createElement("video");
+    video.muted = true; video.playsInline = true; video.preload = "auto";
+    videoUrl = URL.createObjectURL(sfxTarget.blob);
+    video.src = videoUrl;
+    await new Promise((res, rej) => {
+      video.onloadedmetadata = res;
+      video.onerror = () => rej(new Error("動画を読み込めませんでした"));
+    });
+    const duration = video.duration;
+    if (!isFinite(duration) || duration <= 0) throw new Error("動画の長さを取得できませんでした");
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth || 480;
+    canvas.height = video.videoHeight || 832;
+    const ctx2d = canvas.getContext("2d");
+    ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    const stream = canvas.captureStream(30);
+    const dest = actx.createMediaStreamDestination();
+    const gain = actx.createGain();
+    gain.gain.value = Number($("sfxVolume").value) / 100;
+    gain.connect(dest);
+    dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+
+    const mime = pickRecorderMime();
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8000000 } : undefined);
+    const chunks = [];
+    recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    const stopped = new Promise(res => { recorder.onstop = res; });
+
+    const offset = Math.max(0, Number($("sfxOffset").value) || 0);
+    const src = actx.createBufferSource();
+    src.buffer = audioBuf;
+    src.loop = $("sfxLoop").checked;
+    src.connect(gain);
+
+    status("合成中…（約" + Math.ceil(duration) + "秒）画面を開いたまま待ってください");
+    recorder.start(250);
+    const t0 = actx.currentTime + 0.15;
+    if (offset < duration) src.start(t0 + offset);
+    if ($("sfxFade").checked && duration > 1.2){
+      gain.gain.setValueAtTime(gain.gain.value, t0 + duration - 1);
+      gain.gain.linearRampToValueAtTime(0, t0 + duration);
+    }
+    await actx.resume();
+    // 動画再生に合わせてcanvasへ描画
+    let drawing = true;
+    const draw = () => {
+      if (!drawing) return;
+      ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+      if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(draw);
+      else requestAnimationFrame(draw);
+    };
+    draw();
+    await video.play();
+    await new Promise(res => {
+      const tick = setInterval(() => {
+        status("合成中… " + Math.min(duration, video.currentTime).toFixed(1) + " / " + duration.toFixed(1) + "秒");
+        if (video.ended || video.currentTime >= duration - 0.05){ clearInterval(tick); res(); }
+      }, 200);
+      video.onended = () => { clearInterval(tick); res(); };
+    });
+    drawing = false;
+    try{ src.stop(); }catch(e){}
+    recorder.stop();
+    await stopped;
+
+    const outType = (recorder.mimeType || mime || "video/webm").split(";")[0];
+    const ext = outType.includes("mp4") ? "mp4" : "webm";
+    const outBlob = new Blob(chunks, { type: outType });
+    if (!outBlob.size) throw new Error("合成結果が空でした");
+    const url = URL.createObjectURL(outBlob);
+    $("sfxResultVideo").src = url;
+    $("sfxDownload").href = url;
+    $("sfxDownload").download = "wan-video-sfx." + ext;
+    $("sfxResult").style.display = "block";
+
+    // 履歴に音付きとして新規保存
+    const base = sfxTarget.rec || {};
+    const rec = Object.assign({}, base, {
+      date: new Date().toISOString(), blob: outBlob, size: outBlob.size,
+      hasAudio: true, audioName: file.name, ext: ext,
+      prompt: base.prompt || (lastSettings ? (lastSettings.promptEn || lastSettings.promptJa || "") : ""),
+      settings: base.settings || lastSettings || null
+    });
+    delete rec.id;
+    try{
+      await idbAdd(rec);
+      await renderVideoHistory();
+      status("完了しました。音付き動画を履歴にも保存しました（" + ext + " / " + fmtBytes(outBlob.size) + "）。");
+    }catch(e){
+      status("完了しました（履歴保存は失敗: " + (e && e.message ? e.message : e) + "）。ダウンロードして保管してください。");
+    }
+  }catch(e){
+    status("⚠ 合成に失敗しました: " + (e && e.message ? e.message : e));
+  }finally{
+    btn.disabled = false;
+    if (videoUrl) setTimeout(() => URL.revokeObjectURL(videoUrl), 1000);
+    if (actx) actx.close().catch(() => {});
+  }
+}
+$("sfxMergeBtn").addEventListener("click", mergeSfx);
 
 // ---------- 旧形式の履歴（設定のみ・localStorage） ----------
 function addHistory(settings, thumb){
