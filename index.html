@@ -146,8 +146,11 @@ input[type=file]{display:none}
     <label>RunPod APIキー</label>
     <input type="password" id="apiKey" placeholder="rpa_..." autocomplete="off">
     <p class="note">キーはこのスマホのブラウザ内（localStorage）にだけ保存されます。サーバーには送られません。</p>
-    <label>エンドポイントID</label>
+    <label>エンドポイントID（動画用）</label>
     <input type="text" id="endpointId" value="u50uv5opyf4vy2">
+    <label>メディア用エンドポイントID</label>
+    <input type="text" id="mediaEndpointId" value="" placeholder="声クローン／効果音／声学習用">
+    <p class="note">声クローン／効果音／声学習用です。未設定だとこれらの機能は使えません（動画生成は上のエンドポイントIDを使います）。</p>
     <label>自動キャンセルまでの時間（分）</label>
     <input type="number" id="autoCancelMin" value="5" min="1" max="60">
     <p class="note">※初回生成はモデル取得で5分以上かかることがあります。初回は10分程度に延ばすのがおすすめです。</p>
@@ -290,6 +293,7 @@ input[type=file]{display:none}
 
 <section id="sfxPanel">
   <h2>🔊 効果音を自動生成（MMAudio）</h2>
+  <p class="note" id="sfxMediaWarn" style="display:none;color:var(--warn)">⚠ メディア用エンドポイントIDが未設定のため使えません。⚙️設定で入力してください（動画用エンドポイントには送信しません）。</p>
   <p class="note">対象の動画をRunPodへ送信し、映像に合った効果音を自動生成してこの端末内で合成します。生成中は画面を閉じたり他のアプリに切り替えても大丈夫です。戻ってくれば続きから確認できます（動画生成・声クローンとは別々に進みます）。5分で自動キャンセルします。合成は動画の長さだけリアルタイムでかかるため、合成中はこの画面を開いたままにしてください。</p>
   <label>対象の動画（生成結果または履歴）</label>
   <select id="sfxTargetSelect"><option value="">対象の動画を選んでください</option></select>
@@ -343,6 +347,7 @@ input[type=file]{display:none}
 
 <section id="voiceSection">
   <h2>🎙 声クローン</h2>
+  <p class="note" id="voiceMediaWarn" style="display:none;color:var(--warn)">⚠ メディア用エンドポイントIDが未設定のため使えません。⚙️設定で入力してください（動画用エンドポイントには送信しません）。</p>
   <p class="note">本人の同意を得た声のみ使用してください。参照音声・生成した声・学習済み重みはこの端末内（IndexedDB）にだけ保存されます。生成時のみ参照音声（学習済み声モードでは重みも）がRunPodへ送信されます。</p>
   <label>生成モード</label>
   <div class="seg">
@@ -405,6 +410,7 @@ input[type=file]{display:none}
 
 <section id="voiceTrainSection">
   <h2>🎓 声の学習</h2>
+  <p class="note" id="trainMediaWarn" style="display:none;color:var(--warn)">⚠ メディア用エンドポイントIDが未設定のため使えません。⚙️設定で入力してください（動画用エンドポイントには送信しません）。</p>
   <p class="note">本人の同意を得た声のみ使用してください。サンプル音声を複数追加して学習すると、ゼロショットより安定した声を作れます。合計1〜10分が目安です。静かな環境で、単独の声だけがはっきり録れた音声を使い、書き起こしは実際に喋っている内容を正確に入力してください（聞こえた通りに）。学習済み重みはこの端末内（IndexedDB）にだけ保存され、学習済み声で生成するたびにRunPodへ送信されます。</p>
   <div id="trainSampleList"></div>
   <button id="trainAddSampleBtn" style="width:100%">＋ サンプルを追加</button>
@@ -546,7 +552,7 @@ let lastResultRec = null;      // 生成結果に対応する履歴レコード�
 let lastConcat = null;         // {prevId, newId, newBlob} 結合待ちの続き生成結果
 
 // ---------- 設定の保存・復元 ----------
-const SETTING_IDS = ["apiKey","endpointId","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency"];
+const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency"];
 function saveSettings(){
   const s = {};
   SETTING_IDS.forEach(id => { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; });
@@ -568,6 +574,32 @@ function loadSettings(){
   if (!$("apiKey").value) $("settingsDetails").open = true;
 }
 SETTING_IDS.forEach(id => $(id).addEventListener("change", saveSettings));
+// メディア用エンドポイント（声クローン・効果音・声学習）。動画は endpointId 側を使う。
+function mediaEndpoint(){ return $("mediaEndpointId").value.trim(); }
+function updateMediaEndpointWarnings(){
+  const unset = !mediaEndpoint();
+  ["sfxMediaWarn","voiceMediaWarn","trainMediaWarn"].forEach(id => {
+    const el = $(id); if (el) el.style.display = unset ? "block" : "none";
+  });
+}
+// 未設定なら動画用へは送らず、警告を出して false を返す
+function requireMediaEndpoint(statusId){
+  if (mediaEndpoint()) return true;
+  const msg = "メディア用エンドポイントIDが未設定のため使えません。⚙️設定でメディア用エンドポイントIDを入力してください（動画用エンドポイントには送信しません）。";
+  if (statusId && $(statusId)) $(statusId).textContent = "⚠ " + msg;
+  alert(msg);
+  $("settingsDetails").open = true;
+  updateMediaEndpointWarnings();
+  return false;
+}
+$("mediaEndpointId").addEventListener("input", updateMediaEndpointWarnings);
+$("mediaEndpointId").addEventListener("change", () => {
+  updateMediaEndpointWarnings();
+  // 未設定で止まっていた復帰待ちジョブがあれば、設定後に続きを確認する
+  if (!sfxJob && !sfxSubmitting) resumeActiveSfxJob();
+  if (!voiceJob) resumeActiveVoiceJob();
+  if (!trainJob && !trainSubmitting) resumeActiveTrainJob();
+});
 $("jpyRate").addEventListener("change", () => { // 手動上書き
   const r = parseFloat($("jpyRate").value);
   if (isFinite(r) && r > 0){ fxManual = true; LS.set("fxManual", true); applyFx(r, "manual", null); }
@@ -734,7 +766,11 @@ function updateFinalPreview(){ $("finalPromptPreview").value = buildFinalPrompt(
 
 // ---------- RunPod API ----------
 function rpHeaders(){ return { "Content-Type":"application/json", "Authorization":"Bearer " + $("apiKey").value.trim() }; }
-function jobUrl(path){ return "https://api.runpod.ai/v2/" + $("endpointId").value.trim() + path; }
+// 動画ジョブは queueItemUrl（メインの endpointId）を使う
+// 声クローン・効果音・声学習用。endpoint指定時はジョブ送信時の送信先を優先する（復帰用）
+function mediaJobUrl(path, endpoint){
+  return "https://api.runpod.ai/v2/" + encodeURIComponent(endpoint || mediaEndpoint()) + path;
+}
 
 async function fetchBalance(){
   if (!$("apiKey").value.trim()){ $("balanceVal").textContent = "キー未設定"; return null; }
@@ -1481,7 +1517,7 @@ const SFX_AUTO_CANCEL_MIN = 5;
 let voiceRef = null;       // {blob, name, duration} 参照音声
 let voiceResult = null;    // {blob, sampleRate, text, date} 生成した声
 let voiceRefUrl = null, voiceResultUrl = null;
-let voiceJob = null, voicePollTimer = null, voiceTickTimer = null, voiceJobStart = 0;
+let voiceJob = null, voiceJobEndpoint = null, voicePollTimer = null, voiceTickTimer = null, voiceJobStart = 0;
 let voicePollInFlight = false, voiceDeadlineCheckDone = true;
 const VOICE_AUTO_CANCEL_MIN = 5;
 let voiceTargetOverride = null; // {blob, rec} ボタンから選んだ対象（履歴IDが無い場合）
@@ -1791,7 +1827,7 @@ async function renderVideoHistory(){
 
 
 // ---------- 効果音自動生成（MMAudio）＋合成 ----------
-// 同じRunPodエンドポイントへ mode:"mmaudio" で対象動画を送信し、返ってきた
+// メディア用エンドポイントへ mode:"mmaudio" で対象動画を送信し、返ってきた
 // wavをブラウザ内（canvas.captureStream + WebAudio + MediaRecorder）で合成する。
 // ffmpeg.wasmは容量が大きくAndroidで不安定なため使わない。出力はmp4優先、不可ならwebm。
 // プロンプト等の入力はlocalStorageに保持
@@ -2098,15 +2134,12 @@ async function mergeAudioToVideo(opts){
   }
 }
 // --- 効果音自動生成ジョブ（送信・ポーリング・復帰・合成） ---
-function sfxJobUrl(path){
-  return "https://api.runpod.ai/v2/" +
-    encodeURIComponent(sfxJobEndpoint || $("endpointId").value.trim()) + path;
-}
+function sfxJobUrl(path){ return mediaJobUrl(path, sfxJobEndpoint); }
 function saveActiveSfxJob(settings){
   if (!sfxJob) return;
   LS.set("activeSfxJob", Object.assign({
     jobId: sfxJob,
-    endpoint: sfxJobEndpoint || $("endpointId").value.trim(),
+    endpoint: sfxJobEndpoint || mediaEndpoint(),
     startTime: sfxJobStart,
     autoCancelMinutes: SFX_AUTO_CANCEL_MIN
   }, settings || {}));
@@ -2187,6 +2220,7 @@ $("sfxCancelBtn").addEventListener("click", () => cancelSfxJob(false));
 async function startSfxGeneration(){
   if (sfxJob || sfxSubmitting){ alert("効果音を自動生成中です"); return; }
   if (!$("apiKey").value.trim()){ alert("RunPod APIキーを設定してください"); $("settingsDetails").open = true; return; }
+  if (!requireMediaEndpoint("sfxStatus")) return;
   const prompt = $("sfxPrompt").value.trim();
   if (!prompt){ alert("効果音プロンプト（英語）を入力してください。プリセットをタップしても追加できます"); return; }
   const negativePrompt = $("sfxNegativePrompt").value.trim();
@@ -2204,7 +2238,7 @@ async function startSfxGeneration(){
   sfxSubmitting = true; sfxCancelRequested = false;
   sfxJobStart = Date.now();
   sfxDeadlineCheckDone = true;
-  sfxJobEndpoint = $("endpointId").value.trim();
+  sfxJobEndpoint = mediaEndpoint();
   $("sfxStatusBox").style.display = "block";
   $("sfxStatusText").textContent = "対象の動画を読み込み中…";
   $("sfxProgressBar").style.width = "5%";
@@ -2499,8 +2533,12 @@ function resumeActiveSfxJob(){
     $("sfxStatus").textContent = "↩ 前回の効果音自動生成ジョブが残っています。RunPod APIキーを入力すると続きを確認できます。";
     return;
   }
+  sfxJobEndpoint = saved.endpoint || mediaEndpoint();
+  if (!sfxJobEndpoint){
+    $("sfxStatus").textContent = "↩ 前回の効果音自動生成ジョブが残っていますが、送信先が不明です。⚙️設定でメディア用エンドポイントIDを入力すると続きを確認できます。";
+    return;
+  }
   sfxJob = saved.jobId;
-  sfxJobEndpoint = saved.endpoint || $("endpointId").value.trim();
   sfxJobStart = saved.startTime || Date.now();
   $("sfxGenerateBtn").disabled = true;
   $("sfxStatusBox").style.display = "block";
@@ -2518,7 +2556,7 @@ function resumeActiveSfxJob(){
 $("apiKey").addEventListener("change", () => { if (!sfxJob && !sfxSubmitting) resumeActiveSfxJob(); });
 
 // ---------- 声クローン ----------
-// 同じRunPodエンドポイントへ mode:"tts_clone" で送信する。動画ジョブとは独立に
+// メディア用エンドポイントへ mode:"tts_clone" で送信する。動画ジョブとは独立に
 // ポーリングし、復帰用ジョブ情報はlocalStorageの activeVoiceJob に保存する。
 // 参照音声と生成した声はIndexedDBの voice ストア（id:"ref" / "result"）に保存する。
 function audioDuration(blob){
@@ -2680,11 +2718,12 @@ $("voiceMergeBtn").addEventListener("click", async () => {
 });
 
 // --- 声生成ジョブ（送信・ポーリング・復帰） ---
+function voiceJobUrl(path){ return mediaJobUrl(path, voiceJobEndpoint); }
 function saveActiveVoiceJob(text, refText){
   if (!voiceJob) return;
   LS.set("activeVoiceJob", {
     jobId: voiceJob,
-    endpoint: $("endpointId").value.trim(),
+    endpoint: voiceJobEndpoint || mediaEndpoint(),
     startTime: voiceJobStart,
     autoCancelMinutes: VOICE_AUTO_CANCEL_MIN,
     text: text || "", refText: refText || "",
@@ -2719,8 +2758,8 @@ function endVoiceJobUI(){
 }
 async function cancelVoiceJob(auto){
   if (!voiceJob) return;
-  const id = voiceJob;
-  try{ await fetch(jobUrl("/cancel/" + id), { method:"POST", headers: rpHeaders() }); }catch(e){}
+  const id = voiceJob, url = voiceJobUrl("/cancel/" + id);
+  try{ await fetch(url, { method:"POST", headers: rpHeaders() }); }catch(e){}
   endVoiceJobUI();
   $("voiceStatus").textContent = auto
     ? "⏰ 5分に達したため声生成を自動キャンセルしました。課金を止めています。"
@@ -2732,6 +2771,7 @@ $("voiceCancelBtn").addEventListener("click", () => cancelVoiceJob(false));
 async function startVoiceGeneration(){
   if (voiceJob){ alert("声を生成中です"); return; }
   if (!$("apiKey").value.trim()){ alert("RunPod APIキーを設定してください"); $("settingsDetails").open = true; return; }
+  if (!requireMediaEndpoint("voiceStatus")) return;
   if (!voiceRef || !voiceRef.blob){ alert("参照音声を選んでください"); return; }
   const refText = $("voiceRefText").value.trim();
   const text = $("voiceText").value.trim();
@@ -2743,6 +2783,7 @@ async function startVoiceGeneration(){
     alert("学習済み声を選んでください（下の「声の学習」で学習するか、ゼロショットに切り替えてください）");
     return;
   }
+  voiceJobEndpoint = mediaEndpoint();
   $("voiceStatus").textContent = "";
   $("voiceGenerateBtn").disabled = true;
   $("voiceStatusBox").style.display = "block";
@@ -2770,7 +2811,7 @@ async function startVoiceGeneration(){
       $("voiceStatusText").textContent =
         "ジョブを送信中…（重み込み約 " + fmtBytes(uploadBytes) + " をアップロードしています）";
     }
-    const res = await fetch(jobUrl("/run"), { method:"POST", headers: rpHeaders(), body: JSON.stringify({ input }) });
+    const res = await fetch(voiceJobUrl("/run"), { method:"POST", headers: rpHeaders(), body: JSON.stringify({ input }) });
     const data = await res.json();
     if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0, 500));
     voiceJob = data.id;
@@ -2793,7 +2834,7 @@ async function pollVoiceStatus(){
   if (!voiceJob || voicePollInFlight) return;
   voicePollInFlight = true;
   try{
-    const res = await fetch(jobUrl("/status/" + voiceJob), { headers: rpHeaders() });
+    const res = await fetch(voiceJobUrl("/status/" + voiceJob), { headers: rpHeaders() });
     const data = await res.json();
     const st = data.status;
     if (st === "IN_QUEUE"){ voiceDeadlineCheckDone = true; $("voiceStatusText").textContent = "⏳ キュー待ち（ワーカー起動中かも）…"; }
@@ -2851,11 +2892,15 @@ function resumeActiveVoiceJob(){
     $("voiceStatus").textContent = "↩ 前回の声生成ジョブが残っています。RunPod APIキーを入力すると続きを確認できます。";
     return;
   }
-  voiceJob = saved.jobId;
-  voiceJobStart = saved.startTime || Date.now();
-  if (saved.endpoint) $("endpointId").value = saved.endpoint;
+  voiceJobEndpoint = saved.endpoint || mediaEndpoint();
   if (saved.text && !$("voiceText").value) $("voiceText").value = saved.text;
   if (saved.refText && !$("voiceRefText").value) $("voiceRefText").value = saved.refText;
+  if (!voiceJobEndpoint){
+    $("voiceStatus").textContent = "↩ 前回の声生成ジョブが残っていますが、送信先が不明です。⚙️設定でメディア用エンドポイントIDを入力すると続きを確認できます。";
+    return;
+  }
+  voiceJob = saved.jobId;
+  voiceJobStart = saved.startTime || Date.now();
   $("voiceGenerateBtn").disabled = true;
   $("voiceStatusBox").style.display = "block";
   const elapsed = (Date.now() - voiceJobStart) / 1000;
@@ -2872,7 +2917,7 @@ function resumeActiveVoiceJob(){
 
 
 // ---------- 声の学習 ----------
-// 同じRunPodエンドポイントへ mode:"tts_train" で送信する。学習は数十分かかる
+// メディア用エンドポイントへ mode:"tts_train" で送信する。学習は数十分かかる
 // ことがあるため自動キャンセルは2時間とし、復帰用ジョブ情報（名前・サンプル
 // 合計時間・エポック数を含む）はlocalStorageの activeTrainJob に保存する。
 // サンプル音声そのものは保存しない（送信後はジョブIDだけで復帰できる）。
@@ -3139,15 +3184,12 @@ function pickTrainWeights(out){
 }
 
 // --- 学習ジョブ（送信・ポーリング・復帰） ---
-function trainJobUrl(path){
-  return "https://api.runpod.ai/v2/" +
-    encodeURIComponent(trainJobEndpoint || $("endpointId").value.trim()) + path;
-}
+function trainJobUrl(path){ return mediaJobUrl(path, trainJobEndpoint); }
 function saveActiveTrainJob(meta){
   if (!trainJob) return;
   LS.set("activeTrainJob", Object.assign({
     jobId: trainJob,
-    endpoint: trainJobEndpoint || $("endpointId").value.trim(),
+    endpoint: trainJobEndpoint || mediaEndpoint(),
     startTime: trainJobStart,
     autoCancelMinutes: TRAIN_AUTO_CANCEL_MIN
   }, meta || {}));
@@ -3197,6 +3239,7 @@ $("trainCancelBtn").addEventListener("click", () => cancelTrainJob(false));
 async function startVoiceTraining(){
   if (trainJob || trainSubmitting){ alert("声を学習中です"); return; }
   if (!$("apiKey").value.trim()){ alert("RunPod APIキーを設定してください"); $("settingsDetails").open = true; return; }
+  if (!requireMediaEndpoint("trainStatus")) return;
   for (let i = 0; i < trainSamples.length; i++){
     const c = trainSamples[i];
     if (!c.blob && !c.text.trim()) continue; // 空の追加枠は無視する
@@ -3234,7 +3277,7 @@ async function startVoiceTraining(){
   trainSubmitting = true; trainCancelRequested = false;
   trainJobStart = Date.now();
   trainDeadlineCheckDone = true;
-  trainJobEndpoint = $("endpointId").value.trim();
+  trainJobEndpoint = mediaEndpoint();
   acquireWakeLock();
   startTrainTimers();
   try{
@@ -3377,8 +3420,12 @@ function resumeActiveTrainJob(){
     $("trainStatus").textContent = "↩ 前回の学習ジョブが残っています。RunPod APIキーを入力すると続きを確認できます。";
     return;
   }
+  trainJobEndpoint = saved.endpoint || mediaEndpoint();
+  if (!trainJobEndpoint){
+    $("trainStatus").textContent = "↩ 前回の学習ジョブが残っていますが、送信先が不明です。⚙️設定でメディア用エンドポイントIDを入力すると続きを確認できます。";
+    return;
+  }
   trainJob = saved.jobId;
-  trainJobEndpoint = saved.endpoint || $("endpointId").value.trim();
   trainJobStart = saved.startTime || Date.now();
   $("trainStartBtn").disabled = true;
   $("trainStatusBox").style.display = "block";
@@ -3671,6 +3718,7 @@ $("historyClear").addEventListener("click", async () => {
 
 // ---------- 初期化 ----------
 loadSettings();
+updateMediaEndpointWarnings();
 buildLoraUI();
 syncGenericLabels();
 updateResInfo();
