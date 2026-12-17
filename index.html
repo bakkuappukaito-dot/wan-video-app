@@ -72,6 +72,7 @@ input[type=file]{display:none}
 #resultVideo{width:100%;border-radius:12px;background:#000}
 #sfxPanel{display:none;margin-top:12px;padding:12px;border:1px solid #444;border-radius:12px}
 #sfxPanel label{display:block;margin:10px 0 4px}
+#continuationNote{display:none;margin-top:10px;padding:10px 12px;border:1px solid var(--accent2);border-radius:10px;background:var(--card2);font-size:13px}
 #sfxPanel input[type=range]{width:100%}
 .listItem{display:flex;gap:10px;align-items:center;border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:8px;background:var(--card2)}
 .listItem img{width:44px;height:44px;object-fit:cover;border-radius:8px;background:#000}
@@ -213,6 +214,9 @@ input[type=file]{display:none}
 <section>
   <button class="btn-primary" id="generateBtn">▶ 生成する</button>
   <p class="note" style="text-align:center;margin:8px 0 0">生成中は画面を閉じたり他のアプリに切り替えても大丈夫です。戻ってくれば続きから確認できます（生成自体はサーバー側で進みます）。</p>
+  <div id="continuationNote"><span id="continuationNoteText"></span>
+    <button class="btn-small" id="continuationCancelBtn" style="margin-left:8px">続き生成をやめる</button>
+  </div>
   <div id="statusBox">
     <p id="statusText" style="margin:12px 0 0"></p>
     <div class="progress"><div id="progressBar"></div></div>
@@ -235,6 +239,11 @@ input[type=file]{display:none}
     <button id="hiresBtn" style="flex:1">⬆ 同じ設定で高解像度再生成</button>
     <button id="resultSfxBtn" style="flex:1">🔊 効果音をつける</button>
   </div>
+  <div class="row" style="margin-top:8px">
+    <button id="resultContinueBtn" style="flex:1">↪ 続きを作る</button>
+    <button id="concatBtn" style="flex:1;display:none">🔗 前の動画と結合</button>
+  </div>
+  <p class="note" id="concatStatus"></p>
   <p class="note" id="hiresNote"></p>
 </section>
 
@@ -365,6 +374,10 @@ let resPreset = 624, mode = "fast";
 let currentJob = null, pollTimer = null, tickTimer = null, jobStart = 0, balanceBefore = null;
 let jobAutoCancelMin = 5, wakeLock = null, pollInFlight = false, deadlineCheckDone = true;
 let lastSeed = LS.get("lastSeed", null), lastSettings = null, genericTouched = false, pendingMeta = null;
+let continuationSource = null; // {id, date} 次の生成が「続き」の場合の元動画
+let continuationSourceBlob = null; // 履歴IDが無い場合の元動画（メモリ内のみ）
+let lastResultRec = null;      // 生成結果に対応する履歴レコード（保存できた場合）
+let lastConcat = null;         // {prevId, newId, newBlob} 結合待ちの続き生成結果
 
 // ---------- 設定の保存・復元 ----------
 const SETTING_IDS = ["apiKey","endpointId","autoCancelMin","jpyRate","clearImageAfter","translateProvider",
@@ -440,6 +453,7 @@ $("genericToggle").addEventListener("change", () => { syncGenericLabels(); updat
 // ---------- 画像 ----------
 $("imageInput").addEventListener("change", e => {
   const file = e.target.files[0]; if (!file) return;
+  clearContinuationSource(); // 手動で画像を変えたら続き生成ではなくなる
   const img = new Image();
   img.onload = () => {
     URL.revokeObjectURL(img.src);
@@ -463,6 +477,7 @@ $("imageInput").addEventListener("change", e => {
   img.src = URL.createObjectURL(file);
 });
 function clearImage(){
+  clearContinuationSource();
   imageSelectionVersion++;
   imageData = null; $("imageInput").value = "";
   $("imgPreview").removeAttribute("src");
@@ -656,6 +671,7 @@ function saveActiveJob(){
     balanceBefore: balanceBefore,
     settings: lastSettings,
     pendingMeta: pendingMeta,
+    continuationSource: continuationSource,
     thumbnail: pendingMeta ? pendingMeta.thumb : null
   });
 }
@@ -694,6 +710,11 @@ function resumeActiveJob(){
   balanceBefore = (saved.balanceBefore === undefined ? null : saved.balanceBefore);
   lastSettings = saved.settings || null;
   pendingMeta = saved.pendingMeta || null;
+  continuationSource = saved.continuationSource ||
+    (pendingMeta && pendingMeta.continuationSourceId
+      ? { id: pendingMeta.continuationSourceId, date: pendingMeta.continuationSourceDate || null }
+      : null);
+  updateContinuationNote();
   if (pendingMeta && !pendingMeta.thumb && saved.thumbnail) pendingMeta.thumb = saved.thumbnail;
   if (lastSettings) applySettings(lastSettings, true);
   hideError();
@@ -758,7 +779,10 @@ async function startGeneration(override){
     generic: settings.generic,
     loras: selectedLoras().map(l => ({id:l.id, name:l.name, hw:l.hw, lw:l.lw})),
     settings: lastSettings,
-    thumb: imageData ? imageData.thumb : null
+    thumb: imageData ? imageData.thumb : null,
+    continuationSourceId: continuationSource ? continuationSource.id : null,
+    isContinuation: !!continuationSource,
+    continuationSourceDate: continuationSource ? continuationSource.date : null
   };
   balanceBefore = await fetchBalance();
 
@@ -851,6 +875,9 @@ $("generateBtn").addEventListener("click", () => startGeneration());
 async function finishJob(data){
   const out = data.output || {};
   const b64 = out.video || out.video_base64 || (out.output && out.output.video);
+  const contSourceId = pendingMeta ? pendingMeta.continuationSourceId : null;
+  const contPrevBlob = continuationSourceBlob;
+  const wasContinuation = !!(pendingMeta && (pendingMeta.isContinuation || pendingMeta.continuationSourceId));
   endJobUI();
   if (!b64){ showError("完了しましたが動画データが見つかりません。\n" + JSON.stringify(out).slice(0, 500)); return; }
   const bin = atob(b64), bytes = new Uint8Array(bin.length);
@@ -879,8 +906,23 @@ async function finishJob(data){
   lastSeed = lastSettings ? Number(lastSettings.seed) : null;
   LS.set("lastSeed", lastSeed);
 
-  const saved = await saveVideoHistory(videoBlob, costUSD, execSec);
-  if (!saved) addHistory(lastSettings, imageData ? imageData.thumb : null); // IndexedDB不可時のみ旧形式へ
+  const savedId = await saveVideoHistory(videoBlob, costUSD, execSec);
+  if (!savedId) addHistory(lastSettings, imageData ? imageData.thumb : null); // IndexedDB不可時のみ旧形式へ
+  lastResultRec = Object.assign({}, pendingMeta || {}, {
+    id: savedId, date: new Date().toISOString(), blob: videoBlob,
+    settings: lastSettings, thumb: pendingMeta ? pendingMeta.thumb : null
+  });
+  // 続き生成だった場合は「前の動画と結合」を提案する
+  if (wasContinuation && (contSourceId !== null && contSourceId !== undefined || contPrevBlob)){
+    lastConcat = { prevId: contSourceId, prevBlob: contPrevBlob, newId: savedId, newBlob: videoBlob };
+    $("concatBtn").style.display = "block";
+    $("concatStatus").textContent = "↪ 続きの生成が完了しました。「前の動画と結合」で1本につなげられます。";
+  }else{
+    lastConcat = null;
+    $("concatBtn").style.display = "none";
+    $("concatStatus").textContent = "";
+  }
+  clearContinuationSource();
   beep();
   $("resultBox").scrollIntoView({behavior:"smooth"});
 
@@ -980,6 +1022,7 @@ function idbTx(mode, fn, storeName){
 }
 const idbAdd = rec => idbTx("readwrite", store => store.add(rec));
 const idbGetAll = () => idbTx("readonly", store => store.getAll());
+const idbGet = id => idbTx("readonly", store => store.get(id));
 const idbDelete = id => idbTx("readwrite", store => store.delete(id));
 const idbClear = () => idbTx("readwrite", store => store.clear());
 
@@ -1080,19 +1123,21 @@ async function saveVideoHistory(blob, costUSD, execSec){
     fxRate: jpyRate(),
     execSec: execSec || null,
     thumb: meta.thumb || null,
-    settings: meta.settings || lastSettings || null
+    settings: meta.settings || lastSettings || null,
+    isContinuation: !!(meta.isContinuation || meta.continuationSourceId),
+    continuationSourceId: meta.continuationSourceId || null
   };
   try{
-    await idbAdd(rec);
+    const newId = await idbAdd(rec);
     $("videoHistoryStatus").textContent = "この動画を履歴に保存しました（この端末内のみ）。";
     await renderVideoHistory();
-    return true;
+    return newId;
   }catch(e){
     $("videoHistoryStatus").textContent =
       "⚠ 動画を履歴に保存できませんでした（" + (e && e.message ? e.message : e) +
       "）。ダウンロードして保管してください。設定のみ旧形式の履歴に残します。";
     await renderVideoHistory();
-    return false;
+    return null;
   }
 }
 
@@ -1101,7 +1146,7 @@ function revokeVideoUrl(id){
   if (url){ URL.revokeObjectURL(url); activeVideoUrls.delete(id); }
 }
 function videoFileName(rec){
-  return "wan-" + String(rec.date || new Date().toISOString()).replace(/[:.]/g, "-") + (rec.hasAudio ? "-sfx" : "") + "." + (rec.ext || "mp4");
+  return "wan-" + String(rec.date || new Date().toISOString()).replace(/[:.]/g, "-") + (rec.isMerged ? "-merged" : rec.hasAudio ? "-sfx" : "") + "." + (rec.ext || "mp4");
 }
 function loraSummary(rec){
   const names = (rec.loras || []).map(l => l.name || l.id);
@@ -1147,6 +1192,7 @@ async function renderVideoHistory(){
         '<button class="btn-small playBtn">▶ 再生</button>' +
         '<button class="btn-small dlBtn">⬇ ダウンロード</button>' +
          '<button class="btn-small sfxBtn">🔊 効果音</button>' +
+        '<button class="btn-small continueBtn">↪ 続きを作る</button>' +
         '<button class="btn-small restoreBtn">設定を復元</button>' +
         '<button class="btn-small delBtn">削除</button>' +
       '</div>';
@@ -1156,7 +1202,9 @@ async function renderVideoHistory(){
     div.querySelector(".metaLine").textContent =
       (rec.width && rec.height ? rec.width + "×" + rec.height : (rec.resPreset ? rec.resPreset : "—")) +
       " ／ " + (rec.seconds || "—") + "秒 ／ seed:" + (rec.seed === null || rec.seed === undefined ? "—" : rec.seed) +
-      " ／ " + loraSummary(rec) + (rec.hasAudio ? " ／ 🔊音付き" : "") + " ／ " + fmtBytes(rec.size || (rec.blob ? rec.blob.size : 0)) + cost;
+      " ／ " + loraSummary(rec) + (rec.hasAudio ? " ／ 🔊音付き" : "") +
+      (rec.isMerged ? " ／ 🔗結合済み" : rec.isContinuation ? " ／ ↪延長" : "") +
+      " ／ " + fmtBytes(rec.size || (rec.blob ? rec.blob.size : 0)) + cost;
 
     const player = div.querySelector(".player");
     const video = div.querySelector("video");
@@ -1188,6 +1236,10 @@ async function renderVideoHistory(){
     div.querySelector(".sfxBtn").addEventListener("click", () => {
       if (!rec.blob){ alert("動画データが見つかりません"); return; }
       openSfxPanel(rec.blob, rec);
+    });
+    div.querySelector(".continueBtn").addEventListener("click", () => {
+      if (!rec.blob){ alert("動画データが見つかりません"); return; }
+      startContinuation(rec.blob, rec);
     });
     const restoreBtn = div.querySelector(".restoreBtn");
     if (rec.settings) restoreBtn.addEventListener("click", () => applySettings(rec.settings));
@@ -1348,6 +1400,237 @@ async function mergeSfx(){
   }
 }
 $("sfxMergeBtn").addEventListener("click", mergeSfx);
+
+// ---------- 続き生成（動画延長）＋結合 ----------
+// 元動画の最終フレームを入力画像にして続きを生成し、完了後に前後を結合できる。
+function updateContinuationNote(){
+  const box = $("continuationNote");
+  if (!continuationSource){ box.style.display = "none"; return; }
+  $("continuationNoteText").textContent =
+    "↪ 続き生成モード：" + (continuationSource.date
+      ? new Date(continuationSource.date).toLocaleString("ja-JP") + " の動画"
+      : "選択した動画") +
+    "の最終フレームを入力画像にしました。プロンプトや設定を編集して「生成する」を押してください。完了後に前の動画と結合できます。";
+  box.style.display = "block";
+}
+function clearContinuationSource(){
+  continuationSource = null;
+  continuationSourceBlob = null;
+  updateContinuationNote();
+}
+$("continuationCancelBtn").addEventListener("click", clearContinuationSource);
+
+function loadVideoMeta(blob){
+  return new Promise((resolve, reject) => {
+    const video = document.createElement("video");
+    video.muted = true; video.playsInline = true; video.preload = "auto";
+    const url = URL.createObjectURL(blob);
+    const timer = setTimeout(() => { URL.revokeObjectURL(url); reject(new Error("動画の読み込みがタイムアウトしました")); }, 20000);
+    video.onloadedmetadata = () => { clearTimeout(timer); resolve({ video, url }); };
+    video.onerror = () => { clearTimeout(timer); URL.revokeObjectURL(url); reject(new Error("動画を読み込めませんでした")); };
+    video.src = url;
+  });
+}
+async function videoDuration(video){
+  if (isFinite(video.duration) && video.duration > 0) return video.duration;
+  // webm等でdurationがInfinityの場合は末尾へシークして確定させる
+  await new Promise(res => {
+    const done = () => { video.removeEventListener("durationchange", done); res(); };
+    video.addEventListener("durationchange", done);
+    try{ video.currentTime = 1e7; }catch(e){ done(); }
+    setTimeout(done, 3000);
+  });
+  return isFinite(video.duration) ? video.duration : 0;
+}
+async function extractLastFrame(blob){
+  const { video, url } = await loadVideoMeta(blob);
+  try{
+    const duration = await videoDuration(video);
+    if (!duration) throw new Error("動画の長さを取得できませんでした");
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("最終フレームへの移動がタイムアウトしました")), 10000);
+      video.onseeked = () => { clearTimeout(timer); resolve(); };
+      video.onerror = () => { clearTimeout(timer); reject(new Error("最終フレームを取得できませんでした")); };
+      video.currentTime = Math.max(0, duration - 0.05);
+    });
+    const vw = video.videoWidth || 480, vh = video.videoHeight || 832;
+    const scale = Math.min(1, 1024 / Math.max(vw, vh));
+    const w = Math.round(vw * scale), h = Math.round(vh * scale);
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    c.getContext("2d").drawImage(video, 0, 0, w, h);
+    const dataUrl = c.toDataURL("image/jpeg", 0.9);
+    const tc = document.createElement("canvas");
+    const ts = 96 / Math.max(w, h);
+    tc.width = Math.max(1, Math.round(w * ts)); tc.height = Math.max(1, Math.round(h * ts));
+    tc.getContext("2d").drawImage(c, 0, 0, tc.width, tc.height);
+    return { dataUrl, w, h, thumb: tc.toDataURL("image/jpeg", 0.7) };
+  }finally{
+    URL.revokeObjectURL(url);
+  }
+}
+async function startContinuation(blob, rec){
+  if (currentJob){ alert("生成中です。完了してから続きを作ってください"); return; }
+  try{
+    const frame = await extractLastFrame(blob);
+    imageSelectionVersion++;
+    imageData = { base64: frame.dataUrl.split(",")[1], w: frame.w, h: frame.h, thumb: frame.thumb };
+    $("imgPreview").src = frame.dataUrl;
+    $("imgPreviewWrap").style.display = "block";
+    $("uploadLabel").textContent = "📷 画像を変更する";
+    $("imgInfo").textContent = "送信サイズ: " + frame.w + "×" + frame.h + "（元動画の最終フレーム・この端末内に保存済み）";
+    persistInputImage(frame.dataUrl, imageData);
+    // 元動画の設定を引き継ぐ（シードだけ新規にして動きが変わるようにする）
+    if (rec && rec.settings) applySettings(rec.settings, true);
+    else if (rec){
+      if (rec.promptJa) $("promptJa").value = rec.promptJa;
+      if (rec.promptEn) $("promptEn").value = rec.promptEn;
+      updateFinalPreview();
+    }
+    $("seed").value = "";
+    continuationSource = { id: rec && rec.id !== undefined ? rec.id : null, date: rec ? rec.date : null };
+    continuationSourceBlob = blob;
+    updateResInfo();
+    updateContinuationNote();
+    $("uploadLabel").scrollIntoView({ behavior: "smooth" });
+  }catch(e){
+    alert("続き生成の準備に失敗しました: " + (e && e.message ? e.message : e));
+  }
+}
+$("resultContinueBtn").addEventListener("click", () => {
+  if (!lastResultBlob){ alert("先に動画を生成してください"); return; }
+  startContinuation(lastResultBlob, lastResultRec);
+});
+
+// 前の動画＋続き動画をリアルタイム再生して1本に結合する（効果音合成と同じ方式）
+async function concatContinuation(){
+  if (!lastConcat){ alert("結合できる続き動画がありません"); return; }
+  if (!window.MediaRecorder){ alert("このブラウザは動画結合（MediaRecorder）に対応していません"); return; }
+  const btn = $("concatBtn"); btn.disabled = true;
+  const status = t => { $("concatStatus").textContent = t; };
+  const urls = [];
+  let actx = null;
+  try{
+    status("前の動画を読み込み中…");
+    let prevRec = lastConcat.prevId !== null && lastConcat.prevId !== undefined
+      ? await idbGet(lastConcat.prevId).catch(() => null) : null;
+    if ((!prevRec || !prevRec.blob) && lastConcat.prevBlob)
+      prevRec = { blob: lastConcat.prevBlob, thumb: null, hasAudio: false };
+    if (!prevRec || !prevRec.blob) throw new Error("前の動画が履歴に見つかりません（削除された可能性があります）");
+    const newRec = lastConcat.newId !== null && lastConcat.newId !== undefined
+      ? await idbGet(lastConcat.newId).catch(() => null) : null;
+
+    const a = await loadVideoMeta(prevRec.blob); urls.push(a.url);
+    const b = await loadVideoMeta(lastConcat.newBlob); urls.push(b.url);
+    const durA = await videoDuration(a.video), durB = await videoDuration(b.video);
+    if (!durA || !durB) throw new Error("動画の長さを取得できませんでした");
+    const total = durA + durB;
+
+    // キャンバスは前の動画のサイズ。続き側は縦横比を保って中央に収める
+    const canvas = document.createElement("canvas");
+    canvas.width = a.video.videoWidth || 480;
+    canvas.height = a.video.videoHeight || 832;
+    const ctx2d = canvas.getContext("2d");
+    ctx2d.fillStyle = "#000"; ctx2d.fillRect(0, 0, canvas.width, canvas.height);
+    const drawContain = video => {
+      const vw = video.videoWidth || canvas.width, vh = video.videoHeight || canvas.height;
+      const s = Math.min(canvas.width / vw, canvas.height / vh);
+      const w = vw * s, h = vh * s;
+      ctx2d.fillStyle = "#000"; ctx2d.fillRect(0, 0, canvas.width, canvas.height);
+      ctx2d.drawImage(video, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+    };
+
+    const stream = canvas.captureStream(30);
+    // 音声がある動画（効果音付き等）の音も引き継ぐ
+    try{
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      const dest = actx.createMediaStreamDestination();
+      [a.video, b.video].forEach(v => {
+        v.muted = false;
+        actx.createMediaElementSource(v).connect(dest);
+      });
+      dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+      await actx.resume();
+    }catch(e){ actx = null; /* 音声なしで続行 */ }
+
+    const mime = pickRecorderMime();
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8000000 } : undefined);
+    const chunks = [];
+    recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    const stopped = new Promise(res => { recorder.onstop = res; });
+
+    let current = a.video, drawing = true;
+    const draw = () => {
+      if (!drawing) return;
+      drawContain(current);
+      requestAnimationFrame(draw);
+    };
+    const playThrough = (video, label, offset) => new Promise((resolve, reject) => {
+      current = video;
+      video.currentTime = 0;
+      const tick = setInterval(() => {
+        status("🔗 結合中… " + label + " " +
+          Math.min(total, offset + video.currentTime).toFixed(1) + " / " + total.toFixed(1) +
+          "秒（画面を開いたまま待ってください）");
+        if (video.ended){ clearInterval(tick); resolve(); }
+      }, 200);
+      video.onended = () => { clearInterval(tick); resolve(); };
+      video.play().catch(err => { clearInterval(tick); reject(err); });
+    });
+
+    status("🔗 結合中…（約" + Math.ceil(total) + "秒）画面を開いたまま待ってください");
+    recorder.start(250);
+    draw();
+    await playThrough(a.video, "前の動画", 0);
+    await playThrough(b.video, "続きの動画", durA);
+    drawing = false;
+    recorder.stop();
+    await stopped;
+
+    const outType = (recorder.mimeType || mime || "video/webm").split(";")[0];
+    const ext = outType.includes("mp4") ? "mp4" : "webm";
+    const outBlob = new Blob(chunks, { type: outType });
+    if (!outBlob.size) throw new Error("結合結果が空でした");
+
+    const base = newRec || lastResultRec || {};
+    const rec = Object.assign({}, base, {
+      date: new Date().toISOString(), blob: outBlob, size: outBlob.size, ext: ext,
+      width: canvas.width, height: canvas.height,
+      seconds: Math.round(total),
+      isMerged: true, isContinuation: false,
+      mergedFrom: [lastConcat.prevId, lastConcat.newId],
+      hasAudio: !!(prevRec.hasAudio || (newRec && newRec.hasAudio)),
+      thumb: prevRec.thumb || base.thumb || null,
+      settings: base.settings || lastSettings || null
+    });
+    delete rec.id;
+    let mergedId = null;
+    try{
+      mergedId = await idbAdd(rec);
+      await renderVideoHistory();
+    }catch(e){ /* 保存失敗でもダウンロードはできるようにする */ }
+
+    lastResultBlob = outBlob;
+    lastResultRec = Object.assign({}, rec, { id: mergedId });
+    const url = URL.createObjectURL(outBlob);
+    $("resultVideo").src = url;
+    $("downloadLink").href = url;
+    $("downloadLink").download = "wan-merged-" + new Date().toISOString().replace(/[:.]/g, "-") + "." + ext;
+    $("resultBox").style.display = "block";
+    lastConcat = null;
+    btn.style.display = "none";
+    status("✅ 結合完了しました（" + ext + " / " + fmtBytes(outBlob.size) + "）。" +
+      (mergedId ? "履歴にも「🔗結合済み」として保存しました。" : "履歴保存は失敗したのでダウンロードして保管してください。") +
+      "さらに「続きを作る」で伸ばせます。");
+    $("resultBox").scrollIntoView({ behavior: "smooth" });
+  }catch(e){
+    status("⚠ 結合に失敗しました: " + (e && e.message ? e.message : e));
+  }finally{
+    btn.disabled = false;
+    urls.forEach(u => setTimeout(() => URL.revokeObjectURL(u), 1000));
+    if (actx) actx.close().catch(() => {});
+  }
+}
+$("concatBtn").addEventListener("click", concatContinuation);
 
 // ---------- 旧形式の履歴（設定のみ・localStorage） ----------
 function addHistory(settings, thumb){
