@@ -117,7 +117,8 @@ input[type=file]{display:none}
     </div>
     <p class="note" id="fxInfo">為替レート取得中…</p>
     <p class="note">残高・推定コスト・実コストは日本円で表示します（ドルは小さく併記）。レートは起動時に自動取得し、手動で書き換えるとその値を使います。「自動取得」で自動に戻ります。</p>
-    <label class="switch"><input type="checkbox" id="clearImageAfter" checked><span>生成後に入力画像を画面から消す（プライバシー）</span></label>
+    <label class="switch"><input type="checkbox" id="clearImageAfter"><span>生成後に入力画像を消す（プライバシー）</span></label>
+    <p class="note">既定では生成後も画像を保持します。オンにすると生成完了時に画面と端末内保存の両方から消します。</p>
     <label>プロンプト整形AI</label>
     <select id="translateProvider">
       <option value="openrouter">OpenRouter</option>
@@ -144,6 +145,7 @@ input[type=file]{display:none}
     <p class="note" id="imgInfo"></p>
     <button class="btn-small" id="clearImageBtn">画像を消す</button>
   </div>
+  <p class="note">選んだ画像（縮小済み）はこの端末内にだけ保存され、再読み込みやアプリ復帰後も自動で復元されます。サーバーには保存されません。「画像を消す」を押すと端末内保存からも削除されます。</p>
 </section>
 
 <section>
@@ -325,10 +327,12 @@ const LORAS = [
   {id:"posing",    name:"ヌードポージング",high:"posing-high.safetensors",  low:"posing-low.safetensors",   trigger:"nude posing", hw:0.8, lw:0.8},
   {id:"ahegao",    name:"アヘ顔",         high:"ahegao-high.safetensors",   low:"ahegao-low.safetensors",   trigger:"ahegao", hw:0.6, lw:0.5},
   {id:"breast",    name:"胸揉み",         high:"breast-groping.safetensors",low:"breast-groping.safetensors",trigger:"breast groping, fondling breasts", hw:0.8, lw:0.8},
-  {id:"undress",   name:"脱衣",           high:"undress.safetensors",       low:"undress.safetensors",       trigger:"undressing, removing clothes", hw:0.8, lw:0.8}
+  {id:"undress",   name:"脱衣",           high:"undress.safetensors",       low:"undress.safetensors",       trigger:"undressing, removing clothes", hw:0.8, lw:0.8},
+  {id:"smallbreasts",name:"貧乳",         high:"small-breasts-high.safetensors",low:"small-breasts-low.safetensors",trigger:"small breasts, flat chest", hw:0.7, lw:0.7}
 ];
 
 let imageData = null;      // {base64, w, h, thumb}
+let imageSelectionVersion = 0; // 復元処理と手動選択の競合防止
 let resPreset = 624, mode = "fast";
 let currentJob = null, pollTimer = null, tickTimer = null, jobStart = 0, balanceBefore = null;
 let jobAutoCancelMin = 5, wakeLock = null, pollInFlight = false, deadlineCheckDone = true;
@@ -419,20 +423,26 @@ $("imageInput").addEventListener("change", e => {
     const tc = document.createElement("canvas");
     const ts = 96 / Math.max(w, h); tc.width = Math.max(1, Math.round(w*ts)); tc.height = Math.max(1, Math.round(h*ts));
     tc.getContext("2d").drawImage(c, 0, 0, tc.width, tc.height);
+    imageSelectionVersion++;
     imageData = { base64: dataUrl.split(",")[1], w, h, thumb: tc.toDataURL("image/jpeg", 0.7) };
     $("imgPreview").src = dataUrl;
     $("imgPreviewWrap").style.display = "block";
     $("uploadLabel").textContent = "📷 画像を変更する";
-    $("imgInfo").textContent = "送信サイズ: " + w + "×" + h + "（長辺1024に縮小済み）";
+    $("imgInfo").textContent = "送信サイズ: " + w + "×" + h + "（長辺1024に縮小済み・この端末内に保存済み）";
     updateResInfo();
+    persistInputImage(dataUrl, imageData);
   };
   img.src = URL.createObjectURL(file);
 });
 function clearImage(){
+  imageSelectionVersion++;
   imageData = null; $("imageInput").value = "";
+  $("imgPreview").removeAttribute("src");
   $("imgPreviewWrap").style.display = "none";
   $("uploadLabel").textContent = "📷 画像を選ぶ（カメラ / ギャラリー）";
+  $("imgInfo").textContent = "";
   updateResInfo();
+  deletePersistedInputImage();
 }
 $("clearImageBtn").addEventListener("click", clearImage);
 
@@ -897,7 +907,7 @@ $("slotSave").addEventListener("click", () => {
 
 // ---------- 動画履歴（IndexedDB） ----------
 // mp4本体はlocalStorageに入らないためIndexedDBに保存する。動画はこの端末内のみ。
-const IDB_NAME = "wan-video-app", IDB_STORE = "videos";
+const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "inputImage";
 let idbPromise = null;
 const activeVideoUrls = new Map(); // id -> object URL（再生中のみ保持し、閉じたら解放）
 
@@ -905,12 +915,15 @@ function idbOpen(){
   if (!window.indexedDB) return Promise.reject(new Error("IndexedDBが使えません"));
   if (idbPromise) return idbPromise;
   idbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 1);
+    const req = indexedDB.open(IDB_NAME, 2);
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)){
         const store = db.createObjectStore(IDB_STORE, { keyPath: "id", autoIncrement: true });
         store.createIndex("date", "date", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(IDB_IMAGE_STORE)){
+        db.createObjectStore(IDB_IMAGE_STORE, { keyPath: "id" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -919,10 +932,10 @@ function idbOpen(){
   });
   return idbPromise;
 }
-function idbTx(mode, fn){
+function idbTx(mode, fn, storeName){
   return idbOpen().then(db => new Promise((resolve, reject) => {
-    const tx = db.transaction(IDB_STORE, mode);
-    const store = tx.objectStore(IDB_STORE);
+    const tx = db.transaction(storeName || IDB_STORE, mode);
+    const store = tx.objectStore(storeName || IDB_STORE);
     let result;
     try{ result = fn(store); }catch(e){ reject(e); return; }
     tx.oncomplete = () => resolve(result && result._value !== undefined ? result._value : result);
@@ -938,6 +951,62 @@ const idbAdd = rec => idbTx("readwrite", store => store.add(rec));
 const idbGetAll = () => idbTx("readonly", store => store.getAll());
 const idbDelete = id => idbTx("readwrite", store => store.delete(id));
 const idbClear = () => idbTx("readwrite", store => store.clear());
+
+// ---------- 入力画像の端末内保存・復元 ----------
+// 縮小済み画像をIndexedDBにBlobで保存し、再読み込み/復帰時に復元する。
+// IndexedDBが使えない場合はlocalStorageへdataURLでフォールバックする。
+function dataUrlToBlob(dataUrl){
+  const [head, b64] = dataUrl.split(",");
+  const type = (head.match(/data:([^;]+)/) || [])[1] || "image/jpeg";
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+function blobToBase64(blob){
+  return blob.arrayBuffer().then(buf => {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000)
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  });
+}
+async function persistInputImage(dataUrl, data){
+  const rec = { id: "current", w: data.w, h: data.h, thumb: data.thumb, savedAt: Date.now() };
+  try{
+    await idbTx("readwrite", store => store.put(Object.assign({ blob: dataUrlToBlob(dataUrl) }, rec)), IDB_IMAGE_STORE);
+    try{ localStorage.removeItem("wanapp_inputImageFallback"); }catch(e){}
+  }catch(e){
+    LS.set("inputImageFallback", Object.assign({ dataUrl }, rec));
+  }
+}
+async function deletePersistedInputImage(){
+  try{ localStorage.removeItem("wanapp_inputImageFallback"); }catch(e){}
+  try{ await idbTx("readwrite", store => store.delete("current"), IDB_IMAGE_STORE); }catch(e){}
+}
+async function restoreInputImage(){
+  const versionAtStart = imageSelectionVersion;
+  let rec = null, dataUrl = null;
+  try{ rec = await idbTx("readonly", store => store.get("current"), IDB_IMAGE_STORE); }catch(e){}
+  if (rec && rec.blob){
+    dataUrl = URL.createObjectURL(rec.blob);
+    rec = Object.assign({}, rec, { base64: await blobToBase64(rec.blob) });
+  }else{
+    rec = LS.get("inputImageFallback", null);
+    if (rec && rec.dataUrl){
+      dataUrl = rec.dataUrl;
+      rec = Object.assign({}, rec, { base64: rec.dataUrl.split(",")[1] });
+    }else return;
+  }
+  // 復元中にユーザーが画像を選び直し/消していたら上書きしない
+  if (versionAtStart !== imageSelectionVersion || imageData) return;
+  imageData = { base64: rec.base64, w: rec.w, h: rec.h, thumb: rec.thumb };
+  $("imgPreview").src = dataUrl;
+  $("imgPreviewWrap").style.display = "block";
+  $("uploadLabel").textContent = "📷 画像を変更する";
+  $("imgInfo").textContent = "送信サイズ: " + rec.w + "×" + rec.h + "（この端末内から復元済み）";
+  updateResInfo();
+}
 
 function fmtBytes(n){
   if (!isFinite(n) || n === null || n === undefined) return "—";
@@ -1148,6 +1217,7 @@ updateFinalPreview();
 updateTranslateBtn();
 renderSlots();
 renderVideoHistory();
+restoreInputImage();
 initFx();
 fetchBalance();
 resumeActiveJob(); // 前回の生成が残っていれば続きから確認する
