@@ -98,6 +98,13 @@ input[type=file]{display:none}
     <label>自動キャンセルまでの時間（分）</label>
     <input type="number" id="autoCancelMin" value="5" min="1" max="60">
     <p class="note">※初回生成はモデル取得で5分以上かかることがあります。初回は10分程度に延ばすのがおすすめです。</p>
+    <label>為替レート（1ドル＝何円）</label>
+    <div class="row">
+      <input type="number" id="jpyRate" value="155" min="1" step="0.1">
+      <button class="btn-small" id="fxRefresh" style="flex:0 0 auto">↻ 自動取得</button>
+    </div>
+    <p class="note" id="fxInfo">為替レート取得中…</p>
+    <p class="note">残高・推定コスト・実コストは日本円で表示します（ドルは小さく併記）。レートは起動時に自動取得し、手動で書き換えるとその値を使います。「自動取得」で自動に戻ります。</p>
     <label class="switch"><input type="checkbox" id="clearImageAfter" checked><span>生成後に入力画像を画面から消す（プライバシー）</span></label>
     <label>プロンプト整形AI</label>
     <select id="translateProvider">
@@ -194,7 +201,7 @@ input[type=file]{display:none}
     <div class="stats">
       <div><div class="v" id="elapsedVal">0:00</div><div class="k">経過</div></div>
       <div><div class="v" id="remainVal">—</div><div class="k">自動停止まで</div></div>
-      <div><div class="v" id="costVal">$0.000</div><div class="k">推定コスト</div></div>
+      <div><div class="v" id="costVal">¥0</div><div class="k">推定コスト</div></div>
     </div>
     <button class="btn-danger" id="cancelBtn" style="width:100%;margin-top:10px">■ キャンセル</button>
   </div>
@@ -236,7 +243,56 @@ const LS = {
   set(k, v){ try{ localStorage.setItem("wanapp_" + k, JSON.stringify(v)); }catch(e){} }
 };
 const IDENTITY = "The same woman from the source image, exact same face and identity, same hairstyle. Static camera.";
-const COST_PER_SEC = 0.00037, JPY = 155;
+const COST_PER_SEC = 0.00037; // USD/sec (RTX 4090 serverless)
+// 為替: 起動時に無料FX APIから自動取得。失敗時はキャッシュ→手動値(初期155)。
+// 手動で入力欄を書き換えると手動上書きモードになり、自動取得ボタンで戻る。
+let fxRate = 155, fxManual = false, lastBalance = null;
+function jpyRate(){ return (isFinite(fxRate) && fxRate > 0) ? fxRate : 155; }
+function fxTimeStr(ts){ const d = new Date(ts); return d.toLocaleString("ja-JP", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}); }
+function applyFx(rate, source, ts){
+  fxRate = rate;
+  $("jpyRate").value = rate.toFixed(2);
+  const label = source === "auto" ? "自動取得" : source === "cache" ? "キャッシュ（取得失敗）" : "手動設定";
+  $("fxInfo").textContent = "1ドル = " + rate.toFixed(2) + "円（" + label + (ts ? "・" + fxTimeStr(ts) : "") + "）";
+  if (lastBalance !== null)
+    $("balanceVal").innerHTML = fmtJPY(lastBalance) + ' <span class="note">' + fmtUSD(lastBalance) + "</span>";
+}
+async function fetchFx(){
+  try{
+    const res = await fetch("https://open.er-api.com/v6/latest/USD");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    const rate = Number(data && data.rates && data.rates.JPY);
+    if (!isFinite(rate) || rate <= 0) throw new Error("JPYレートなし");
+    const ts = data.time_last_update_unix ? data.time_last_update_unix * 1000 : Date.now();
+    LS.set("fxCache", {rate: rate, ts: ts});
+    fxManual = false; LS.set("fxManual", false);
+    applyFx(rate, "auto", ts);
+    saveSettings();
+  }catch(e){
+    const cache = LS.get("fxCache", null);
+    if (cache && isFinite(cache.rate) && cache.rate > 0) applyFx(cache.rate, "cache", cache.ts);
+    else { const r = parseFloat($("jpyRate").value); applyFx(isFinite(r) && r > 0 ? r : 155, "manual", null); }
+  }
+}
+function initFx(){
+  fxManual = !!LS.get("fxManual", false);
+  const cache = LS.get("fxCache", null);
+  if (fxManual){
+    const r = parseFloat($("jpyRate").value);
+    applyFx(isFinite(r) && r > 0 ? r : 155, "manual", null);
+  }else if (cache && isFinite(cache.rate) && cache.rate > 0){
+    applyFx(cache.rate, "cache", cache.ts); // まずキャッシュで表示し、裏で更新
+    fetchFx();
+  }else fetchFx();
+}
+function fmtJPY(usd){ // ¥ primary, commas, 1 decimal under ¥100
+  const yen = usd * jpyRate();
+  const v = Math.abs(yen) < 100 ? yen.toFixed(1) : Math.round(yen).toLocaleString("ja-JP");
+  return "¥" + v;
+}
+function fmtUSD(usd){ return "$" + usd.toFixed(usd < 1 ? 4 : 2); }
+function fmtMoney(usd){ return fmtJPY(usd) + "（" + fmtUSD(usd) + "）"; }
 
 const LORAS = [
   {id:"paizuri",   name:"パイズリ",       high:"paizuri-high.safetensors",   low:"paizuri-low.safetensors",   trigger:"pov, paizuri, titjob", hw:0.8, lw:0.8},
@@ -258,7 +314,7 @@ let currentJob = null, pollTimer = null, tickTimer = null, jobStart = 0, balance
 let lastSeed = LS.get("lastSeed", null), lastSettings = null, genericTouched = false;
 
 // ---------- 設定の保存・復元 ----------
-const SETTING_IDS = ["apiKey","endpointId","autoCancelMin","clearImageAfter","translateProvider",
+const SETTING_IDS = ["apiKey","endpointId","autoCancelMin","jpyRate","clearImageAfter","translateProvider",
   "openrouterKey","openrouterModel","grokKey","grokModel"];
 function saveSettings(){
   const s = {};
@@ -275,6 +331,11 @@ function loadSettings(){
   if (!$("apiKey").value) $("settingsDetails").open = true;
 }
 SETTING_IDS.forEach(id => $(id).addEventListener("change", () => { saveSettings(); updateTranslateBtn(); }));
+$("jpyRate").addEventListener("change", () => { // 手動上書き
+  const r = parseFloat($("jpyRate").value);
+  if (isFinite(r) && r > 0){ fxManual = true; LS.set("fxManual", true); applyFx(r, "manual", null); }
+});
+$("fxRefresh").addEventListener("click", () => { $("fxInfo").textContent = "為替レート取得中…"; fetchFx(); });
 
 // ---------- LoRA UI ----------
 function buildLoraUI(){
@@ -447,7 +508,8 @@ async function fetchBalance(){
     if (!res.ok) throw new Error("HTTP " + res.status);
     const data = await res.json();
     const bal = Number(data.balanceAmount);
-    $("balanceVal").textContent = "$" + bal.toFixed(2);
+    lastBalance = bal;
+    $("balanceVal").innerHTML = fmtJPY(bal) + ' <span class="note">' + fmtUSD(bal) + "</span>";
     return bal;
   }catch(e){
     $("balanceVal").textContent = "取得失敗";
@@ -587,7 +649,7 @@ function startTimers(){
     $("elapsedVal").textContent = fmtTime(elapsed);
     $("remainVal").textContent = fmtTime(limit - elapsed);
     const cost = elapsed * COST_PER_SEC;
-    $("costVal").textContent = "$" + cost.toFixed(3);
+    $("costVal").innerHTML = fmtJPY(cost) + '<div class="note">' + fmtUSD(cost) + "</div>";
     $("progressBar").style.width = Math.min(95, 5 + elapsed / limit * 90) + "%";
     if (elapsed >= limit && currentJob){
       $("statusText").textContent = "⏰ 自動キャンセル中（上限時間に到達）…";
@@ -655,8 +717,9 @@ async function finishJob(data){
   if (execSec) info += " ／ 実行時間: " + fmtTime(execSec);
   if (balanceBefore !== null && balanceAfter !== null){
     const diff = balanceBefore - balanceAfter;
-    info += " ／ 実コスト: $" + diff.toFixed(4) + "（約" + Math.round(diff * JPY) + "円）";
-    info += " ／ 残高: $" + balanceBefore.toFixed(2) + " → $" + balanceAfter.toFixed(2);
+    info += " ／ 実コスト: " + fmtMoney(diff);
+    info += " ／ 残高: " + fmtJPY(balanceBefore) + " → " + fmtJPY(balanceAfter) +
+            "（" + fmtUSD(balanceBefore) + " → " + fmtUSD(balanceAfter) + "）";
   }
   $("resultInfo").textContent = info;
   lastSeed = lastSettings ? Number(lastSettings.seed) : null;
@@ -759,6 +822,7 @@ updateFinalPreview();
 updateTranslateBtn();
 renderSlots();
 renderHistory();
+initFx();
 fetchBalance();
 </script>
 </body>
