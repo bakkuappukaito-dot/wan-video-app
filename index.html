@@ -3,7 +3,7 @@
   Wan動画生成アプリ（スマホ用・単一ファイル）
   使い方: このファイルを静的ホスティング（GitHub Pages等）に置いてスマホで開く。
   ホーム画面に追加するとアプリのように使えます（Android: Chromeメニュー→「ホーム画面に追加」）。
-  APIキーはこの端末のブラウザ内（localStorage）にだけ保存され、RunPod/OpenRouter/xAI以外へ送信されません。
+  APIキーはこの端末のブラウザ内（localStorage）にだけ保存され、RunPod以外へ送信されません。
 -->
 <html lang="ja">
 <head>
@@ -149,20 +149,6 @@ input[type=file]{display:none}
     <p class="note">残高・推定コスト・実コストは日本円で表示します（ドルは小さく併記）。レートは起動時に自動取得し、手動で書き換えるとその値を使います。「自動取得」で自動に戻ります。</p>
     <label class="switch"><input type="checkbox" id="clearImageAfter"><span>生成後に入力画像を消す（プライバシー）</span></label>
     <p class="note">既定では生成後も画像を保持します。オンにすると生成完了時に画面と端末内保存の両方から消します。</p>
-    <label>プロンプト整形AI</label>
-    <select id="translateProvider">
-      <option value="openrouter">OpenRouter</option>
-      <option value="grok">Grok (xAI)</option>
-    </select>
-    <label>OpenRouter APIキー</label>
-    <input type="password" id="openrouterKey" placeholder="sk-or-..." autocomplete="off">
-    <label>OpenRouter モデル名</label>
-    <input type="text" id="openrouterModel" value="openrouter/free">
-    <label>Grok (xAI) APIキー</label>
-    <input type="password" id="grokKey" placeholder="xai-..." autocomplete="off">
-    <label>Grok モデル名</label>
-    <input type="text" id="grokModel" value="grok-3-mini">
-    <p class="note">整形AIのキーもこの端末内にだけ保存されます。無料モデルは提供状況で変わるため、使えない場合はモデル名を変更してください。</p>
   </details>
 </section>
 
@@ -180,14 +166,9 @@ input[type=file]{display:none}
 
 <section>
   <h2>2. プロンプト</h2>
-  <label>日本語プロンプト</label>
-  <textarea id="promptJa" placeholder="例：カメラ目線でゆっくり微笑む"></textarea>
-  <div class="row" style="margin-top:8px">
-    <button id="translateBtn">🌐 英語に整形</button>
-  </div>
-  <p class="note" id="translateNote"></p>
-  <label>英語プロンプト（実際に送られる文）</label>
-  <textarea id="promptEn" placeholder="English prompt sent to Wan"></textarea>
+  <label>プロンプト（日本語でも英語でもOK）</label>
+  <textarea id="prompt" placeholder="例：カメラ目線でゆっくり微笑む / slowly smiling, looking at the camera"></textarea>
+  <p class="note">Wanのテキストエンコーダは多言語対応なので、日本語のままでも生成できます。動きの用語は英語の方が安定しやすいです。LoRAのトリガーワードは英語で自動追加されます。</p>
   <label class="switch"><input type="checkbox" id="identityToggle" checked><span>同一性固定文を先頭に付ける（顔を変えない）</span></label>
   <label class="switch"><input type="checkbox" id="triggerToggle" checked><span>選択中LoRAのトリガーワードを自動で付ける</span></label>
   <details>
@@ -510,8 +491,7 @@ let lastResultRec = null;      // 生成結果に対応する履歴レコード�
 let lastConcat = null;         // {prevId, newId, newBlob} 結合待ちの続き生成結果
 
 // ---------- 設定の保存・復元 ----------
-const SETTING_IDS = ["apiKey","endpointId","autoCancelMin","jpyRate","clearImageAfter","translateProvider",
-  "openrouterKey","openrouterModel","grokKey","grokModel","queueConcurrency"];
+const SETTING_IDS = ["apiKey","endpointId","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency"];
 function saveSettings(){
   const s = {};
   SETTING_IDS.forEach(id => { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; });
@@ -519,6 +499,12 @@ function saveSettings(){
 }
 function loadSettings(){
   const s = LS.get("settings", {});
+  // 旧・翻訳機能の保存値を掃除する
+  let purged = false;
+  ["translateProvider","openrouterKey","openrouterModel","grokKey","grokModel"].forEach(k => {
+    if (k in s){ delete s[k]; purged = true; }
+  });
+  if (purged) LS.set("settings", s);
   SETTING_IDS.forEach(id => {
     if (s[id] === undefined) return;
     const el = $(id);
@@ -526,7 +512,7 @@ function loadSettings(){
   });
   if (!$("apiKey").value) $("settingsDetails").open = true;
 }
-SETTING_IDS.forEach(id => $(id).addEventListener("change", () => { saveSettings(); updateTranslateBtn(); }));
+SETTING_IDS.forEach(id => $(id).addEventListener("change", saveSettings));
 $("jpyRate").addEventListener("change", () => { // 手動上書き
   const r = parseFloat($("jpyRate").value);
   if (isFinite(r) && r > 0){ fxManual = true; LS.set("fxManual", true); applyFx(r, "manual", null); }
@@ -668,8 +654,16 @@ $("seedRandom").addEventListener("click", () => $("seed").value = Math.floor(Mat
 $("seedLast").addEventListener("click", () => { if (lastSeed !== null) $("seed").value = lastSeed; });
 
 // ---------- プロンプト ----------
+// 旧形式（promptJa/promptEn）の保存データから単一プロンプトを取り出す。
+// 英語欄があれば英語を、無ければ日本語を使う。
+function legacyPromptText(o){
+  if (!o) return "";
+  if (typeof o.prompt === "string" && o.prompt) return o.prompt;
+  if (typeof o.promptText === "string" && o.promptText) return o.promptText;
+  return o.promptEn || o.promptJa || "";
+}
 function buildFinalPrompt(){
-  let p = ($("promptEn").value.trim() || $("promptJa").value.trim());
+  let p = $("prompt").value.trim();
   if ($("triggerToggle").checked){
     const trigs = [];
     if ($("genericToggle").checked) trigs.push("nsfwsks");
@@ -680,44 +674,8 @@ function buildFinalPrompt(){
   return p;
 }
 function updateFinalPreview(){ $("finalPromptPreview").value = buildFinalPrompt(); }
-["promptJa","promptEn","identityToggle","triggerToggle"].forEach(id =>
+["prompt","identityToggle","triggerToggle"].forEach(id =>
   $(id).addEventListener("input", updateFinalPreview));
-
-function updateTranslateBtn(){
-  const prov = $("translateProvider").value;
-  const hasKey = prov === "openrouter" ? !!$("openrouterKey").value : !!$("grokKey").value;
-  $("translateBtn").disabled = !hasKey;
-  $("translateNote").textContent = hasKey ? "" :
-    "整形AIのAPIキーが未設定です（⚙️設定から入力）。キーが無くても英語プロンプトを直接書けば生成できます。";
-}
-$("translateBtn").addEventListener("click", async () => {
-  const ja = $("promptJa").value.trim();
-  if (!ja){ alert("日本語プロンプトを入力してください"); return; }
-  const prov = $("translateProvider").value;
-  const isOR = prov === "openrouter";
-  const url = isOR ? "https://openrouter.ai/api/v1/chat/completions" : "https://api.x.ai/v1/chat/completions";
-  const key = isOR ? $("openrouterKey").value : $("grokKey").value;
-  const model = isOR ? $("openrouterModel").value : $("grokModel").value;
-  $("translateBtn").disabled = true; $("translateBtn").textContent = "整形中…";
-  try{
-    const res = await fetch(url, {
-      method:"POST",
-      headers:{ "Content-Type":"application/json", "Authorization":"Bearer " + key },
-      body: JSON.stringify({ model, messages:[
-        {role:"system", content:"You convert Japanese image-to-video prompts into concise English prompts for the Wan 2.2 video model. Translate faithfully, keep the described motion, camera work and mood. Output ONLY the English prompt, no explanations, no quotes."},
-        {role:"user", content: ja}
-      ]})
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error((data.error && (data.error.message || data.error)) || ("HTTP " + res.status));
-    $("promptEn").value = data.choices[0].message.content.trim();
-    updateFinalPreview();
-  }catch(err){
-    alert("整形に失敗しました: " + err.message + "\n（モデル名やキー、無料枠の状況を確認してください）");
-  }finally{
-    $("translateBtn").textContent = "🌐 英語に整形"; updateTranslateBtn();
-  }
-});
 
 // ---------- RunPod API ----------
 function rpHeaders(){ return { "Content-Type":"application/json", "Authorization":"Bearer " + $("apiKey").value.trim() }; }
@@ -742,7 +700,7 @@ $("balanceRefresh").addEventListener("click", fetchBalance);
 
 function collectSettings(){
   return {
-    promptJa: $("promptJa").value, promptEn: $("promptEn").value,
+    prompt: $("prompt").value,
     negative: $("negativePrompt").value,
     identity: $("identityToggle").checked, trigger: $("triggerToggle").checked,
     generic: $("genericToggle").checked,
@@ -754,7 +712,7 @@ function collectSettings(){
 }
 function applySettings(s, noScroll){
   if (!s) return;
-  $("promptJa").value = s.promptJa || ""; $("promptEn").value = s.promptEn || "";
+  $("prompt").value = legacyPromptText(s);
   $("negativePrompt").value = s.negative || "";
   $("identityToggle").checked = s.identity !== false;
   $("triggerToggle").checked = s.trigger !== false;
@@ -972,7 +930,7 @@ function renderQueue(){
     div.querySelector(".t").textContent =
       "#" + (idx + 1) + " " + new Date(item.createdAt).toLocaleString("ja-JP");
     div.querySelector(".promptLine").textContent =
-      (item.meta && (item.meta.promptJa || item.meta.promptEn || item.meta.prompt)) || "（プロンプトなし）";
+      (item.meta && (item.meta.promptText || item.meta.promptEn || item.meta.promptJa || item.meta.prompt)) || "（プロンプトなし）";
     div.querySelector(".metaLine").textContent = queueSummaryText(item);
     const elapsedEl = div.querySelector(".elapsedLine");
     elapsedEl.dataset.queueElapsed = item.id;
@@ -1174,7 +1132,7 @@ async function startGeneration(override){
     balanceBefore: null,
     settings: settings,
     meta: {
-      prompt: prompt, promptJa: settings.promptJa, promptEn: settings.promptEn,
+      prompt: prompt, promptText: settings.prompt,
       seed: seed, width: dims.width, height: dims.height,
       resPreset: settings.resPreset, seconds: settings.seconds, mode: settings.mode,
       generic: settings.generic,
@@ -1426,7 +1384,7 @@ function renderSlots(){
     div.innerHTML = '<div class="info"><div class="t"></div><div class="s"></div></div>' +
       '<button class="btn-small">呼出</button><button class="btn-small">削除</button>';
     div.querySelector(".t").textContent = s.name;
-    div.querySelector(".s").textContent = (s.settings.promptEn || s.settings.promptJa || "") +
+    div.querySelector(".s").textContent = legacyPromptText(s.settings) +
       " ／ LoRA:" + (s.settings.loras.map(l => l.id).join(",") || "なし");
     const [loadBtn, delBtn] = div.querySelectorAll("button");
     loadBtn.addEventListener("click", () => applySettings(s.settings));
@@ -1606,8 +1564,8 @@ async function saveVideoHistory(blob, costUSD, execSec, metaOverride, settingsOv
     date: new Date().toISOString(),
     blob: blob,
     size: blob.size,
-    prompt: meta.prompt || (settingsForHistory ? (settingsForHistory.promptEn || settingsForHistory.promptJa || "") : ""),
-    promptJa: meta.promptJa || "", promptEn: meta.promptEn || "",
+    prompt: meta.prompt || (settingsForHistory ? legacyPromptText(settingsForHistory) : ""),
+    promptText: meta.promptText || "",
     seed: meta.seed !== undefined ? meta.seed : (settingsForHistory ? Number(settingsForHistory.seed) : null),
     width: meta.width || null, height: meta.height || null,
     resPreset: meta.resPreset || (settingsForHistory ? settingsForHistory.resPreset : null),
@@ -1699,7 +1657,7 @@ async function renderVideoHistory(){
       '</div>';
     if (rec.thumb) div.querySelector("img").src = rec.thumb;
     div.querySelector(".t").textContent = new Date(rec.date).toLocaleString("ja-JP");
-    div.querySelector(".promptLine").textContent = rec.promptJa || rec.promptEn || rec.prompt || "（プロンプトなし）";
+    div.querySelector(".promptLine").textContent = rec.promptText || rec.promptEn || rec.promptJa || rec.prompt || "（プロンプトなし）";
     div.querySelector(".metaLine").textContent =
       (rec.width && rec.height ? rec.width + "×" + rec.height : (rec.resPreset ? rec.resPreset : "—")) +
       " ／ " + (rec.seconds || "—") + "秒 ／ seed:" + (rec.seed === null || rec.seed === undefined ? "—" : rec.seed) +
@@ -1795,7 +1753,7 @@ $("sfxPresetChips").addEventListener("click", e => {
 
 function sfxTargetLabel(rec){
   return new Date(rec.date).toLocaleString("ja-JP") + " ／ " +
-    String(rec.promptJa || rec.promptEn || rec.prompt || "（プロンプトなし）").slice(0, 24) +
+    String(rec.promptText || rec.promptEn || rec.promptJa || rec.prompt || "（プロンプトなし）").slice(0, 24) +
     (rec.hasSfxAuto ? " ／ 🔊効果音付き" : rec.hasVoice ? " ／ 🎙声付き" : rec.hasAudio ? " ／ 🔊音付き" : "");
 }
 function updateSfxTargetOptions(preferredValue){
@@ -2047,7 +2005,7 @@ async function mergeAudioToVideo(opts){
         ? (opts.sfxSeed === undefined ? null : opts.sfxSeed)
         : (base.sfxSeed === undefined ? null : base.sfxSeed),
       audioKind: opts.kind, audioName: opts.audioName || "", ext: ext,
-      prompt: base.prompt || (lastSettings ? (lastSettings.promptEn || lastSettings.promptJa || "") : ""),
+      prompt: base.prompt || (lastSettings ? legacyPromptText(lastSettings) : ""),
       settings: base.settings || lastSettings || null
     });
     delete rec.id;
@@ -2588,7 +2546,7 @@ function updateVoiceTargetOptions(){
   voiceHistoryRecords.forEach(rec => {
     add(String(rec.id),
       new Date(rec.date).toLocaleString("ja-JP") + " ／ " +
-      String(rec.promptJa || rec.promptEn || rec.prompt || "（プロンプトなし）").slice(0, 24) +
+      String(rec.promptText || rec.promptEn || rec.promptJa || rec.prompt || "（プロンプトなし）").slice(0, 24) +
       (rec.hasVoice ? " ／ 🎙声付き" : ""));
   });
   if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
@@ -2898,8 +2856,8 @@ async function startContinuation(blob, rec){
     // 元動画の設定を引き継ぐ（シードだけ新規にして動きが変わるようにする）
     if (rec && rec.settings) applySettings(rec.settings, true);
     else if (rec){
-      if (rec.promptJa) $("promptJa").value = rec.promptJa;
-      if (rec.promptEn) $("promptEn").value = rec.promptEn;
+      const legacyPrompt = rec.promptText || rec.promptEn || rec.promptJa || "";
+      if (legacyPrompt) $("prompt").value = legacyPrompt;
       updateFinalPreview();
     }
     $("seed").value = "";
@@ -3071,7 +3029,7 @@ function renderHistory(){
     if (h.thumb) div.querySelector("img").src = h.thumb;
     div.querySelector(".t").textContent = new Date(h.date).toLocaleString("ja-JP");
     div.querySelector(".s").textContent =
-      (h.settings.promptEn || h.settings.promptJa || "") + " ／ seed:" + h.settings.seed +
+      legacyPromptText(h.settings) + " ／ seed:" + h.settings.seed +
       " ／ " + h.settings.seconds + "秒 " + h.settings.resPreset + " " + h.settings.mode;
     const [loadBtn, delBtn] = div.querySelectorAll("button");
     loadBtn.addEventListener("click", () => applySettings(h.settings));
@@ -3097,7 +3055,6 @@ buildLoraUI();
 syncGenericLabels();
 updateResInfo();
 updateFinalPreview();
-updateTranslateBtn();
 renderSlots();
 renderVideoHistory();
 restoreInputImage();
