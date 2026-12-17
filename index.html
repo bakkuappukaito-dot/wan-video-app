@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<!--
+  Wan動画生成アプリ（スマホ用・単一ファイル）
+  使い方: このファイルを静的ホスティング（GitHub Pages等）に置いてスマホで開く。
+  ホーム画面に追加するとアプリのように使えます（Android: Chromeメニュー→「ホーム画面に追加」）。
+  APIキーはこの端末のブラウザ内（localStorage）にだけ保存され、RunPod/OpenRouter/xAI以外へ送信されません。
+-->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#12121a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Wan動画生成</title>
+<style>
+:root{--bg:#12121a;--card:#1c1c28;--card2:#232333;--text:#f0f0f5;--muted:#9a9ab0;--accent:#e8436b;--accent2:#7c5cff;--ok:#3ecf8e;--warn:#ffb020;--err:#ff5c5c;--border:#33334a}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;font-size:15px;line-height:1.5;padding-bottom:env(safe-area-inset-bottom)}
+header{position:sticky;top:0;z-index:10;background:rgba(18,18,26,.95);backdrop-filter:blur(8px);border-bottom:1px solid var(--border);padding:10px 14px;display:flex;align-items:center;gap:10px}
+header h1{font-size:17px;margin:0;flex:1}
+#balanceBox{text-align:right;font-size:13px}
+#balanceVal{font-size:17px;font-weight:700;color:var(--ok)}
+main{max-width:640px;margin:0 auto;padding:12px}
+section{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:12px}
+section h2{font-size:14px;margin:0 0 10px;color:var(--muted);letter-spacing:.05em}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+input[type=text],input[type=password],input[type=number],textarea,select{width:100%;background:var(--card2);border:1px solid var(--border);border-radius:10px;color:var(--text);padding:11px;font-size:16px;font-family:inherit}
+textarea{resize:vertical;min-height:64px}
+button{background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:11px 16px;font-size:15px;cursor:pointer;font-family:inherit}
+button:active{opacity:.75}
+button:disabled{opacity:.4}
+.btn-primary{background:linear-gradient(135deg,var(--accent),var(--accent2));border:none;font-weight:700;font-size:17px;width:100%;padding:15px}
+.btn-danger{background:#4a1f28;border-color:#7a2b3a;color:#ff9db0}
+.btn-small{padding:7px 12px;font-size:13px}
+.row{display:flex;gap:8px;align-items:center}
+.row>*{flex:1}
+.note{font-size:12px;color:var(--muted)}
+details summary{cursor:pointer;font-size:14px;color:var(--muted);padding:4px 0}
+#imgPreviewWrap{display:none;text-align:center}
+#imgPreview{max-width:100%;max-height:320px;border-radius:10px}
+.uploadBtn{display:block;text-align:center;background:var(--card2);border:1.5px dashed var(--border);border-radius:12px;padding:26px 10px;color:var(--muted);cursor:pointer;font-size:15px}
+input[type=file]{display:none}
+.switch{display:flex;align-items:center;gap:10px;padding:8px 0;cursor:pointer}
+.switch input{width:20px;height:20px;accent-color:var(--accent)}
+.switch span{flex:1;font-size:14px}
+.lora{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--card2)}
+.lora .head{display:flex;align-items:center;gap:10px;cursor:pointer}
+.lora .head input{width:20px;height:20px;accent-color:var(--accent)}
+.lora .name{flex:1;font-weight:600}
+.lora .trig{font-size:11px;color:var(--muted)}
+.lora .sliders{display:none;margin-top:8px}
+.lora.on .sliders{display:block}
+.lora.on{border-color:var(--accent)}
+.sliderRow{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--muted)}
+.sliderRow input{flex:1;accent-color:var(--accent)}
+.sliderRow .val{width:36px;text-align:right;color:var(--text);font-variant-numeric:tabular-nums}
+.seg{display:flex;gap:6px}
+.seg button{flex:1;padding:10px 4px;font-size:14px}
+.seg button.on{background:var(--accent);border-color:var(--accent);font-weight:700;color:#fff}
+#statusBox{display:none}
+#statusText{font-weight:700}
+.progress{height:8px;background:var(--card2);border-radius:99px;overflow:hidden;margin:8px 0}
+.progress>div{height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));width:0%;transition:width .5s}
+.stats{display:flex;gap:8px;text-align:center}
+.stats>div{flex:1;background:var(--card2);border-radius:10px;padding:8px 4px}
+.stats .v{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums}
+.stats .k{font-size:11px;color:var(--muted)}
+#errorBox{display:none;background:#3a1a20;border:1px solid #7a2b3a;color:#ffb3c0;border-radius:10px;padding:12px;white-space:pre-wrap;word-break:break-all;font-size:13px;margin-top:10px;max-height:240px;overflow:auto}
+#resultBox{display:none}
+#resultVideo{width:100%;border-radius:12px;background:#000}
+.listItem{display:flex;gap:10px;align-items:center;border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:8px;background:var(--card2)}
+.listItem img{width:44px;height:44px;object-fit:cover;border-radius:8px;background:#000}
+.listItem .info{flex:1;min-width:0}
+.listItem .t{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.listItem .s{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎬 Wan動画生成</h1>
+  <div id="balanceBox">
+    <div class="note">RunPod残高</div>
+    <div><span id="balanceVal">—</span> <button class="btn-small" id="balanceRefresh" style="padding:3px 9px">↻</button></div>
+  </div>
+</header>
+<main>
+
+<section>
+  <details id="settingsDetails">
+    <summary>⚙️ 設定（APIキーなど）</summary>
+    <label>RunPod APIキー</label>
+    <input type="password" id="apiKey" placeholder="rpa_..." autocomplete="off">
+    <p class="note">キーはこのスマホのブラウザ内（localStorage）にだけ保存されます。サーバーには送られません。</p>
+    <label>エンドポイントID</label>
+    <input type="text" id="endpointId" value="u50uv5opyf4vy2">
+    <label>自動キャンセルまでの時間（分）</label>
+    <input type="number" id="autoCancelMin" value="5" min="1" max="60">
+    <p class="note">※初回生成はモデル取得で5分以上かかることがあります。初回は10分程度に延ばすのがおすすめです。</p>
+    <label class="switch"><input type="checkbox" id="clearImageAfter" checked><span>生成後に入力画像を画面から消す（プライバシー）</span></label>
+    <label>プロンプト整形AI</label>
+    <select id="translateProvider">
+      <option value="openrouter">OpenRouter</option>
+      <option value="grok">Grok (xAI)</option>
+    </select>
+    <label>OpenRouter APIキー</label>
+    <input type="password" id="openrouterKey" placeholder="sk-or-..." autocomplete="off">
+    <label>OpenRouter モデル名</label>
+    <input type="text" id="openrouterModel" value="deepseek/deepseek-chat-v3-0324:free">
+    <label>Grok (xAI) APIキー</label>
+    <input type="password" id="grokKey" placeholder="xai-..." autocomplete="off">
+    <label>Grok モデル名</label>
+    <input type="text" id="grokModel" value="grok-3-mini">
+    <p class="note">整形AIのキーもこの端末内にだけ保存されます。無料モデルは提供状況で変わるため、使えない場合はモデル名を変更してください。</p>
+  </details>
+</section>
+
+<section>
+  <h2>1. 画像</h2>
+  <label class="uploadBtn" for="imageInput" id="uploadLabel">📷 画像を選ぶ（カメラ / ギャラリー）</label>
+  <input type="file" id="imageInput" accept="image/*">
+  <div id="imgPreviewWrap">
+    <img id="imgPreview" alt="入力画像">
+    <p class="note" id="imgInfo"></p>
+    <button class="btn-small" id="clearImageBtn">画像を消す</button>
+  </div>
+</section>
+
+<section>
+  <h2>2. プロンプト</h2>
+  <label>日本語プロンプト</label>
+  <textarea id="promptJa" placeholder="例：カメラ目線でゆっくり微笑む"></textarea>
+  <div class="row" style="margin-top:8px">
+    <button id="translateBtn">🌐 英語に整形</button>
+  </div>
+  <p class="note" id="translateNote"></p>
+  <label>英語プロンプト（実際に送られる文）</label>
+  <textarea id="promptEn" placeholder="English prompt sent to Wan"></textarea>
+  <label class="switch"><input type="checkbox" id="identityToggle" checked><span>同一性固定文を先頭に付ける（顔を変えない）</span></label>
+  <label class="switch"><input type="checkbox" id="triggerToggle" checked><span>選択中LoRAのトリガーワードを自動で付ける</span></label>
+  <details>
+    <summary>ネガティブプロンプト（任意）</summary>
+    <textarea id="negativePrompt" placeholder="空欄ならワーカー側の既定値"></textarea>
+    <p class="note">高速モード（CFG 1）ではネガティブは効きません。顔優先モード用です。</p>
+  </details>
+  <label>最終プロンプトのプレビュー</label>
+  <textarea id="finalPromptPreview" readonly style="min-height:52px;color:var(--muted)"></textarea>
+</section>
+
+<section>
+  <h2>3. LoRA（最大3つ＋汎用）</h2>
+  <div class="lora" id="genericLoraBox">
+    <label class="head" style="margin:0"><input type="checkbox" id="genericToggle" checked>
+      <span class="name">汎用NSFW</span><span class="trig">nsfwsks</span></label>
+    <div class="sliders">
+      <div class="sliderRow"><span>HIGH</span><input type="range" id="genericHigh" min="0" max="1.5" step="0.05" value="0.8"><span class="val" id="genericHighVal">0.80</span></div>
+      <div class="sliderRow"><span>LOW</span><input type="range" id="genericLow" min="0" max="1.5" step="0.05" value="1.0"><span class="val" id="genericLowVal">1.00</span></div>
+      <p class="note">モーションLoRAと重ねると自動で 0.6 / 0.8 に弱めます（手動変更したらその値を使います）。</p>
+    </div>
+  </div>
+  <div id="loraList"></div>
+</section>
+
+<section>
+  <h2>4. 生成設定</h2>
+  <label>解像度</label>
+  <div class="seg" id="resSeg">
+    <button data-res="480">試作 480</button>
+    <button data-res="624" class="on">標準 624</button>
+    <button data-res="720">本命 720</button>
+  </div>
+  <p class="note" id="resInfo">画像を選ぶと縦横比から自動計算します</p>
+  <label>長さ：<span id="secVal">5</span>秒</label>
+  <div class="sliderRow"><span>5秒</span><input type="range" id="seconds" min="5" max="15" step="1" value="5"><span>15秒</span></div>
+  <label>モード</label>
+  <div class="seg" id="modeSeg">
+    <button data-mode="fast" class="on">高速（8step）</button>
+    <button data-mode="face">顔優先（20step）</button>
+  </div>
+  <label>シード（空欄＝ランダム）</label>
+  <div class="row">
+    <input type="number" id="seed" placeholder="ランダム">
+    <button class="btn-small" id="seedRandom" style="flex:0 0 auto">🎲</button>
+    <button class="btn-small" id="seedLast" style="flex:0 0 auto">前回</button>
+  </div>
+</section>
+
+<section>
+  <button class="btn-primary" id="generateBtn">▶ 生成する</button>
+  <div id="statusBox">
+    <p id="statusText" style="margin:12px 0 0"></p>
+    <div class="progress"><div id="progressBar"></div></div>
+    <div class="stats">
+      <div><div class="v" id="elapsedVal">0:00</div><div class="k">経過</div></div>
+      <div><div class="v" id="remainVal">—</div><div class="k">自動停止まで</div></div>
+      <div><div class="v" id="costVal">$0.000</div><div class="k">推定コスト</div></div>
+    </div>
+    <button class="btn-danger" id="cancelBtn" style="width:100%;margin-top:10px">■ キャンセル</button>
+  </div>
+  <div id="errorBox"></div>
+</section>
+
+<section id="resultBox">
+  <h2>生成結果</h2>
+  <video id="resultVideo" controls playsinline loop></video>
+  <p class="note" id="resultInfo"></p>
+  <div class="row">
+    <a id="downloadLink" download="wan-video.mp4" style="flex:1"><button style="width:100%">⬇ ダウンロード</button></a>
+    <button id="hiresBtn" style="flex:1">⬆ 同じ設定で高解像度再生成</button>
+  </div>
+  <p class="note" id="hiresNote"></p>
+</section>
+
+<section>
+  <h2>プロンプトスロット</h2>
+  <div class="row">
+    <input type="text" id="slotName" placeholder="スロット名">
+    <button id="slotSave" style="flex:0 0 auto">保存</button>
+  </div>
+  <div id="slotList" style="margin-top:10px"></div>
+</section>
+
+<section>
+  <h2>履歴（この端末内のみ）</h2>
+  <div id="historyList"></div>
+  <button class="btn-small" id="historyClear">履歴を全部消す</button>
+</section>
+
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const LS = {
+  get(k, d){ try{ const v = localStorage.getItem("wanapp_" + k); return v === null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem("wanapp_" + k, JSON.stringify(v)); }catch(e){} }
+};
+const IDENTITY = "The same woman from the source image, exact same face and identity, same hairstyle. Static camera.";
+const COST_PER_SEC = 0.00037, JPY = 155;
+
+const LORAS = [
+  {id:"paizuri",   name:"パイズリ",       high:"paizuri-high.safetensors",   low:"paizuri-low.safetensors",   trigger:"pov, paizuri, titjob", hw:0.8, lw:0.8},
+  {id:"blowjob",   name:"フェラチオ",     high:"blowjob-high.safetensors",   low:"blowjob-low.safetensors",   trigger:"blowjob, deepthroat", hw:1.0, lw:0.7},
+  {id:"missionary",name:"正常位",         high:"missionary-high.safetensors",low:"missionary-low.safetensors",trigger:"A naked man and a naked woman having sex. He thrusts his penis in and out of her vagina.", hw:0.9, lw:0.8},
+  {id:"cowgirl",   name:"騎乗位（POV）",  high:"cowgirl-high.safetensors",   low:"cowgirl-low.safetensors",   trigger:"pov, cowgirl position", hw:0.9, lw:0.8},
+  {id:"doggy",     name:"後背位",         high:"doggy-high.safetensors",    low:"doggy-low.safetensors",    trigger:"doggystyle", hw:0.9, lw:0.8},
+  {id:"handjob",   name:"手コキ",         high:"handjob-high.safetensors",  low:"handjob-low.safetensors",  trigger:"handjob", hw:0.9, lw:0.8},
+  {id:"orgasm",    name:"絶頂・イキ顔",   high:"orgasm-high.safetensors",   low:"orgasm-low.safetensors",   trigger:"orgasm, climax expression", hw:0.7, lw:0.6},
+  {id:"posing",    name:"ヌードポージング",high:"posing-high.safetensors",  low:"posing-low.safetensors",   trigger:"nude posing", hw:0.8, lw:0.8},
+  {id:"ahegao",    name:"アヘ顔",         high:"ahegao-high.safetensors",   low:"ahegao-low.safetensors",   trigger:"ahegao", hw:0.6, lw:0.5},
+  {id:"breast",    name:"胸揉み",         high:"breast-groping.safetensors",low:"breast-groping.safetensors",trigger:"breast groping, fondling breasts", hw:0.8, lw:0.8},
+  {id:"undress",   name:"脱衣",           high:"undress.safetensors",       low:"undress.safetensors",       trigger:"undressing, removing clothes", hw:0.8, lw:0.8}
+];
+
+let imageData = null;      // {base64, w, h, thumb}
+let resPreset = 624, mode = "fast";
+let currentJob = null, pollTimer = null, tickTimer = null, jobStart = 0, balanceBefore = null;
+let lastSeed = LS.get("lastSeed", null), lastSettings = null, genericTouched = false;
+
+// ---------- 設定の保存・復元 ----------
+const SETTING_IDS = ["apiKey","endpointId","autoCancelMin","clearImageAfter","translateProvider",
+  "openrouterKey","openrouterModel","grokKey","grokModel"];
+function saveSettings(){
+  const s = {};
+  SETTING_IDS.forEach(id => { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; });
+  LS.set("settings", s);
+}
+function loadSettings(){
+  const s = LS.get("settings", {});
+  SETTING_IDS.forEach(id => {
+    if (s[id] === undefined) return;
+    const el = $(id);
+    if (el.type === "checkbox") el.checked = !!s[id]; else el.value = s[id];
+  });
+  if (!$("apiKey").value) $("settingsDetails").open = true;
+}
+SETTING_IDS.forEach(id => $(id).addEventListener("change", () => { saveSettings(); updateTranslateBtn(); }));
+
+// ---------- LoRA UI ----------
+function buildLoraUI(){
+  const wrap = $("loraList");
+  LORAS.forEach(l => {
+    const div = document.createElement("div");
+    div.className = "lora"; div.id = "lora_" + l.id;
+    div.innerHTML =
+      '<label class="head" style="margin:0"><input type="checkbox" id="chk_' + l.id + '">' +
+      '<span class="name">' + l.name + '</span><span class="trig">' + l.trigger + '</span></label>' +
+      '<div class="sliders">' +
+      '<div class="sliderRow"><span>HIGH</span><input type="range" id="hw_' + l.id + '" min="0" max="1.5" step="0.05" value="' + l.hw + '"><span class="val" id="hwv_' + l.id + '">' + l.hw.toFixed(2) + '</span></div>' +
+      '<div class="sliderRow"><span>LOW</span><input type="range" id="lw_' + l.id + '" min="0" max="1.5" step="0.05" value="' + l.lw + '"><span class="val" id="lwv_' + l.id + '">' + l.lw.toFixed(2) + '</span></div>' +
+      '</div>';
+    wrap.appendChild(div);
+    $("chk_" + l.id).addEventListener("change", e => {
+      if (e.target.checked && selectedLoras().length > 3){
+        e.target.checked = false; alert("モーションLoRAは最大3つまでです"); return;
+      }
+      div.classList.toggle("on", e.target.checked);
+      autoGenericWeights(); updateFinalPreview();
+    });
+    ["hw_","lw_"].forEach(p => $(p + l.id).addEventListener("input", e => {
+      $(p + "v_" + l.id).textContent = Number(e.target.value).toFixed(2);
+    }));
+  });
+}
+function selectedLoras(){
+  return LORAS.filter(l => $("chk_" + l.id).checked).map(l => ({
+    id:l.id, name:l.name, high:l.high, low:l.low, trigger:l.trigger,
+    hw:Number($("hw_" + l.id).value), lw:Number($("lw_" + l.id).value)
+  }));
+}
+function autoGenericWeights(){
+  if (genericTouched) return;
+  const combined = selectedLoras().length > 0;
+  $("genericHigh").value = combined ? 0.6 : 0.8;
+  $("genericLow").value  = combined ? 0.8 : 1.0;
+  syncGenericLabels();
+}
+function syncGenericLabels(){
+  $("genericHighVal").textContent = Number($("genericHigh").value).toFixed(2);
+  $("genericLowVal").textContent  = Number($("genericLow").value).toFixed(2);
+  $("genericLoraBox").classList.toggle("on", $("genericToggle").checked);
+}
+$("genericToggle").addEventListener("change", () => { syncGenericLabels(); updateFinalPreview(); });
+["genericHigh","genericLow"].forEach(id => $(id).addEventListener("input", () => { genericTouched = true; syncGenericLabels(); }));
+
+// ---------- 画像 ----------
+$("imageInput").addEventListener("change", e => {
+  const file = e.target.files[0]; if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    URL.revokeObjectURL(img.src);
+    const scale = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.round(img.naturalWidth * scale), h = Math.round(img.naturalHeight * scale);
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    c.getContext("2d").drawImage(img, 0, 0, w, h);
+    const dataUrl = c.toDataURL("image/jpeg", 0.9);
+    const tc = document.createElement("canvas");
+    const ts = 96 / Math.max(w, h); tc.width = Math.max(1, Math.round(w*ts)); tc.height = Math.max(1, Math.round(h*ts));
+    tc.getContext("2d").drawImage(c, 0, 0, tc.width, tc.height);
+    imageData = { base64: dataUrl.split(",")[1], w, h, thumb: tc.toDataURL("image/jpeg", 0.7) };
+    $("imgPreview").src = dataUrl;
+    $("imgPreviewWrap").style.display = "block";
+    $("uploadLabel").textContent = "📷 画像を変更する";
+    $("imgInfo").textContent = "送信サイズ: " + w + "×" + h + "（長辺1024に縮小済み）";
+    updateResInfo();
+  };
+  img.src = URL.createObjectURL(file);
+});
+function clearImage(){
+  imageData = null; $("imageInput").value = "";
+  $("imgPreviewWrap").style.display = "none";
+  $("uploadLabel").textContent = "📷 画像を選ぶ（カメラ / ギャラリー）";
+  updateResInfo();
+}
+$("clearImageBtn").addEventListener("click", clearImage);
+
+// ---------- 解像度・秒数・モード ----------
+function computeDims(){
+  const aspect = imageData ? imageData.w / imageData.h : 480 / 832;
+  let w, h;
+  if (aspect <= 1){ w = resPreset; h = resPreset / aspect; }
+  else { h = resPreset; w = resPreset * aspect; }
+  const cap = 1280, long = Math.max(w, h);
+  if (long > cap){ w *= cap / long; h *= cap / long; }
+  const r16 = v => Math.max(16, Math.round(v / 16) * 16);
+  return { width: r16(w), height: r16(h) };
+}
+function updateResInfo(){
+  const d = computeDims();
+  $("resInfo").textContent = "生成サイズ: " + d.width + "×" + d.height + (imageData ? "" : "（画像未選択のため縦長想定）");
+}
+$("resSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  resPreset = Number(b.dataset.res);
+  [...$("resSeg").children].forEach(x => x.classList.toggle("on", x === b));
+  updateResInfo();
+});
+$("modeSeg").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  mode = b.dataset.mode;
+  [...$("modeSeg").children].forEach(x => x.classList.toggle("on", x === b));
+});
+$("seconds").addEventListener("input", e => $("secVal").textContent = e.target.value);
+$("seedRandom").addEventListener("click", () => $("seed").value = Math.floor(Math.random() * 2**31));
+$("seedLast").addEventListener("click", () => { if (lastSeed !== null) $("seed").value = lastSeed; });
+
+// ---------- プロンプト ----------
+function buildFinalPrompt(){
+  let p = ($("promptEn").value.trim() || $("promptJa").value.trim());
+  if ($("triggerToggle").checked){
+    const trigs = [];
+    if ($("genericToggle").checked) trigs.push("nsfwsks");
+    selectedLoras().forEach(l => trigs.push(l.trigger));
+    trigs.forEach(t => { if (!p.toLowerCase().includes(t.toLowerCase().slice(0, 12))) p = p ? p + ", " + t : t; });
+  }
+  if ($("identityToggle").checked && !p.startsWith("The same woman")) p = IDENTITY + (p ? " " + p : "");
+  return p;
+}
+function updateFinalPreview(){ $("finalPromptPreview").value = buildFinalPrompt(); }
+["promptJa","promptEn","identityToggle","triggerToggle"].forEach(id =>
+  $(id).addEventListener("input", updateFinalPreview));
+
+function updateTranslateBtn(){
+  const prov = $("translateProvider").value;
+  const hasKey = prov === "openrouter" ? !!$("openrouterKey").value : !!$("grokKey").value;
+  $("translateBtn").disabled = !hasKey;
+  $("translateNote").textContent = hasKey ? "" :
+    "整形AIのAPIキーが未設定です（⚙️設定から入力）。キーが無くても英語プロンプトを直接書けば生成できます。";
+}
+$("translateBtn").addEventListener("click", async () => {
+  const ja = $("promptJa").value.trim();
+  if (!ja){ alert("日本語プロンプトを入力してください"); return; }
+  const prov = $("translateProvider").value;
+  const isOR = prov === "openrouter";
+  const url = isOR ? "https://openrouter.ai/api/v1/chat/completions" : "https://api.x.ai/v1/chat/completions";
+  const key = isOR ? $("openrouterKey").value : $("grokKey").value;
+  const model = isOR ? $("openrouterModel").value : $("grokModel").value;
+  $("translateBtn").disabled = true; $("translateBtn").textContent = "整形中…";
+  try{
+    const res = await fetch(url, {
+      method:"POST",
+      headers:{ "Content-Type":"application/json", "Authorization":"Bearer " + key },
+      body: JSON.stringify({ model, messages:[
+        {role:"system", content:"You convert Japanese image-to-video prompts into concise English prompts for the Wan 2.2 video model. Translate faithfully, keep the described motion, camera work and mood. Output ONLY the English prompt, no explanations, no quotes."},
+        {role:"user", content: ja}
+      ]})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error((data.error && (data.error.message || data.error)) || ("HTTP " + res.status));
+    $("promptEn").value = data.choices[0].message.content.trim();
+    updateFinalPreview();
+  }catch(err){
+    alert("整形に失敗しました: " + err.message + "\n（モデル名やキー、無料枠の状況を確認してください）");
+  }finally{
+    $("translateBtn").textContent = "🌐 英語に整形"; updateTranslateBtn();
+  }
+});
+
+// ---------- RunPod API ----------
+function rpHeaders(){ return { "Content-Type":"application/json", "Authorization":"Bearer " + $("apiKey").value.trim() }; }
+function jobUrl(path){ return "https://api.runpod.ai/v2/" + $("endpointId").value.trim() + path; }
+
+async function fetchBalance(){
+  if (!$("apiKey").value.trim()){ $("balanceVal").textContent = "キー未設定"; return null; }
+  try{
+    const res = await fetch("https://api.runpod.io/v2/billing/balance", { headers: rpHeaders() });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    const bal = Number(data.balanceAmount);
+    $("balanceVal").textContent = "$" + bal.toFixed(2);
+    return bal;
+  }catch(e){
+    $("balanceVal").textContent = "取得失敗";
+    return null;
+  }
+}
+$("balanceRefresh").addEventListener("click", fetchBalance);
+
+function collectSettings(){
+  return {
+    promptJa: $("promptJa").value, promptEn: $("promptEn").value,
+    negative: $("negativePrompt").value,
+    identity: $("identityToggle").checked, trigger: $("triggerToggle").checked,
+    generic: $("genericToggle").checked,
+    genericHigh: Number($("genericHigh").value), genericLow: Number($("genericLow").value),
+    loras: selectedLoras().map(l => ({id:l.id, hw:l.hw, lw:l.lw})),
+    resPreset, seconds: Number($("seconds").value), mode,
+    seed: $("seed").value
+  };
+}
+function applySettings(s){
+  if (!s) return;
+  $("promptJa").value = s.promptJa || ""; $("promptEn").value = s.promptEn || "";
+  $("negativePrompt").value = s.negative || "";
+  $("identityToggle").checked = s.identity !== false;
+  $("triggerToggle").checked = s.trigger !== false;
+  $("genericToggle").checked = s.generic !== false;
+  if (s.genericHigh !== undefined){ $("genericHigh").value = s.genericHigh; $("genericLow").value = s.genericLow; genericTouched = true; }
+  LORAS.forEach(l => {
+    const sel = (s.loras || []).find(x => x.id === l.id);
+    $("chk_" + l.id).checked = !!sel;
+    $("lora_" + l.id).classList.toggle("on", !!sel);
+    if (sel){
+      $("hw_" + l.id).value = sel.hw; $("lw_" + l.id).value = sel.lw;
+      $("hwv_" + l.id).textContent = Number(sel.hw).toFixed(2);
+      $("lwv_" + l.id).textContent = Number(sel.lw).toFixed(2);
+    }
+  });
+  resPreset = s.resPreset || 624;
+  [...$("resSeg").children].forEach(x => x.classList.toggle("on", Number(x.dataset.res) === resPreset));
+  $("seconds").value = s.seconds || 5; $("secVal").textContent = $("seconds").value;
+  mode = s.mode || "fast";
+  [...$("modeSeg").children].forEach(x => x.classList.toggle("on", x.dataset.mode === mode));
+  $("seed").value = s.seed || "";
+  syncGenericLabels(); updateResInfo(); updateFinalPreview();
+  window.scrollTo({top:0, behavior:"smooth"});
+}
+
+function showError(msg){
+  const box = $("errorBox");
+  box.style.display = "block"; box.textContent = msg;
+}
+function hideError(){ $("errorBox").style.display = "none"; }
+
+function beep(){
+  try{
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [880, 1320].forEach((f, i) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = f; o.connect(g); g.connect(ctx.destination);
+      g.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.18);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.18 + 0.35);
+      o.start(ctx.currentTime + i * 0.18); o.stop(ctx.currentTime + i * 0.18 + 0.4);
+    });
+    if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
+  }catch(e){}
+}
+
+function fmtTime(sec){
+  sec = Math.max(0, Math.floor(sec));
+  return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+}
+
+async function startGeneration(override){
+  hideError();
+  if (!$("apiKey").value.trim()){ alert("RunPod APIキーを設定してください"); $("settingsDetails").open = true; return; }
+  if (!imageData){ alert("画像を選んでください"); return; }
+  const prompt = buildFinalPrompt();
+  if (!prompt){ alert("プロンプトを入力してください"); return; }
+
+  const settings = collectSettings();
+  if (override) Object.assign(settings, override);
+  const dims = computeDims();
+  const seed = settings.seed !== "" && settings.seed !== null && settings.seed !== undefined
+    ? Number(settings.seed) : Math.floor(Math.random() * 2**31);
+  $("seed").value = seed;
+
+  const pairs = [];
+  if (settings.generic) pairs.push({
+    high:"NSFW-22-H-e8.safetensors", low:"NSFW-22-L-e8.safetensors",
+    high_weight: settings.genericHigh, low_weight: settings.genericLow
+  });
+  selectedLoras().forEach(l => pairs.push({
+    high:l.high, low:l.low, high_weight:l.hw, low_weight:l.lw
+  }));
+
+  const input = {
+    image_base64: imageData.base64,
+    prompt,
+    width: dims.width, height: dims.height,
+    length: settings.seconds * 16 + 1,
+    steps: settings.mode === "face" ? 20 : 8,
+    cfg: settings.mode === "face" ? 3.5 : 1.0,
+    seed,
+    lora_pairs: pairs
+  };
+  if (settings.negative.trim()) input.negative_prompt = settings.negative.trim();
+
+  lastSettings = Object.assign({}, settings, { seed: String(seed) });
+  balanceBefore = await fetchBalance();
+
+  $("generateBtn").disabled = true;
+  $("statusBox").style.display = "block";
+  $("statusText").textContent = "ジョブを送信中…";
+  $("progressBar").style.width = "5%";
+  try{
+    const res = await fetch(jobUrl("/run"), { method:"POST", headers: rpHeaders(), body: JSON.stringify({input}) });
+    const data = await res.json();
+    if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0, 500));
+    currentJob = data.id;
+    jobStart = Date.now();
+    startTimers();
+    pollStatus();
+  }catch(e){
+    $("generateBtn").disabled = false;
+    $("statusBox").style.display = "none";
+    showError("生成の開始に失敗しました。\n" + e.message +
+      "\n\n※CORSエラー（Failed to fetch）の場合は、ホスティング方法やブラウザ側の制限を確認してください（README参照）。");
+  }
+}
+
+function startTimers(){
+  clearInterval(tickTimer);
+  tickTimer = setInterval(() => {
+    const elapsed = (Date.now() - jobStart) / 1000;
+    const limit = Number($("autoCancelMin").value || 5) * 60;
+    $("elapsedVal").textContent = fmtTime(elapsed);
+    $("remainVal").textContent = fmtTime(limit - elapsed);
+    const cost = elapsed * COST_PER_SEC;
+    $("costVal").textContent = "$" + cost.toFixed(3);
+    $("progressBar").style.width = Math.min(95, 5 + elapsed / limit * 90) + "%";
+    if (elapsed >= limit && currentJob){
+      $("statusText").textContent = "⏰ 自動キャンセル中（上限時間に到達）…";
+      cancelJob(true);
+    }
+  }, 1000);
+}
+
+async function pollStatus(){
+  clearTimeout(pollTimer);
+  if (!currentJob) return;
+  try{
+    const res = await fetch(jobUrl("/status/" + currentJob), { headers: rpHeaders() });
+    const data = await res.json();
+    const st = data.status;
+    if (st === "IN_QUEUE") $("statusText").textContent = "⏳ キュー待ち（ワーカー起動中かも）…";
+    else if (st === "IN_PROGRESS") $("statusText").textContent = "🎬 生成中…";
+    else if (st === "COMPLETED"){ await finishJob(data); return; }
+    else if (st === "FAILED" || st === "CANCELLED" || st === "TIMED_OUT"){
+      endJobUI();
+      showError((st === "FAILED" ? "生成に失敗しました。" : "ジョブが終了しました（" + st + "）。") +
+        (data.error ? "\n\n" + data.error : ""));
+      fetchBalance();
+      return;
+    }
+  }catch(e){ /* 一時的な通信エラーは次のポーリングで回復を試みる */ }
+  pollTimer = setTimeout(pollStatus, 5000);
+}
+
+function endJobUI(){
+  currentJob = null;
+  clearTimeout(pollTimer); clearInterval(tickTimer);
+  $("generateBtn").disabled = false;
+  $("statusBox").style.display = "none";
+}
+
+async function cancelJob(auto){
+  if (!currentJob) return;
+  const id = currentJob;
+  try{ await fetch(jobUrl("/cancel/" + id), { method:"POST", headers: rpHeaders() }); }catch(e){}
+  endJobUI();
+  showError(auto ? "上限時間に達したため自動キャンセルしました。課金を止めています。初回生成の場合は設定で上限を延ばしてください。"
+                 : "キャンセルしました。");
+  fetchBalance();
+}
+$("cancelBtn").addEventListener("click", () => cancelJob(false));
+$("generateBtn").addEventListener("click", () => startGeneration());
+
+async function finishJob(data){
+  const out = data.output || {};
+  const b64 = out.video || out.video_base64 || (out.output && out.output.video);
+  endJobUI();
+  if (!b64){ showError("完了しましたが動画データが見つかりません。\n" + JSON.stringify(out).slice(0, 500)); return; }
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const url = URL.createObjectURL(new Blob([bytes], {type:"video/mp4"}));
+  $("resultVideo").src = url;
+  $("downloadLink").href = url;
+  $("downloadLink").download = "wan-" + new Date().toISOString().replace(/[:.]/g, "-") + ".mp4";
+  $("resultBox").style.display = "block";
+
+  const execSec = data.executionTime ? data.executionTime / 1000 : null;
+  const balanceAfter = await fetchBalance();
+  let info = "シード: " + (lastSettings ? lastSettings.seed : "—");
+  if (execSec) info += " ／ 実行時間: " + fmtTime(execSec);
+  if (balanceBefore !== null && balanceAfter !== null){
+    const diff = balanceBefore - balanceAfter;
+    info += " ／ 実コスト: $" + diff.toFixed(4) + "（約" + Math.round(diff * JPY) + "円）";
+    info += " ／ 残高: $" + balanceBefore.toFixed(2) + " → $" + balanceAfter.toFixed(2);
+  }
+  $("resultInfo").textContent = info;
+  lastSeed = lastSettings ? Number(lastSettings.seed) : null;
+  LS.set("lastSeed", lastSeed);
+
+  addHistory(lastSettings, imageData ? imageData.thumb : null);
+  beep();
+  $("resultBox").scrollIntoView({behavior:"smooth"});
+
+  if ($("clearImageAfter").checked){
+    clearImage();
+    $("hiresNote").textContent = "入力画像は消去済みです。高解像度再生成には同じ画像をもう一度選んでください（設定とシードは保持されています）。";
+  } else {
+    $("hiresNote").textContent = "";
+  }
+}
+
+$("hiresBtn").addEventListener("click", () => {
+  if (!lastSettings){ alert("先に一度生成してください"); return; }
+  if (!imageData){ alert("入力画像が消去されています。同じ画像をもう一度選んでから押してください（設定・シードは保持済み）。"); return; }
+  applySettings(lastSettings);
+  const order = [480, 624, 720];
+  const idx = order.indexOf(resPreset);
+  if (idx >= order.length - 1){ alert("すでに本命720です"); return; }
+  resPreset = order[idx + 1];
+  [...$("resSeg").children].forEach(x => x.classList.toggle("on", Number(x.dataset.res) === resPreset));
+  updateResInfo();
+  startGeneration({ seed: lastSettings.seed });
+});
+
+// ---------- スロット ----------
+function renderSlots(){
+  const slots = LS.get("slots", []);
+  const wrap = $("slotList"); wrap.innerHTML = "";
+  if (!slots.length){ wrap.innerHTML = '<p class="note">保存済みスロットはありません</p>'; return; }
+  slots.forEach((s, i) => {
+    const div = document.createElement("div"); div.className = "listItem";
+    div.innerHTML = '<div class="info"><div class="t"></div><div class="s"></div></div>' +
+      '<button class="btn-small">呼出</button><button class="btn-small">削除</button>';
+    div.querySelector(".t").textContent = s.name;
+    div.querySelector(".s").textContent = (s.settings.promptEn || s.settings.promptJa || "") +
+      " ／ LoRA:" + (s.settings.loras.map(l => l.id).join(",") || "なし");
+    const [loadBtn, delBtn] = div.querySelectorAll("button");
+    loadBtn.addEventListener("click", () => applySettings(s.settings));
+    delBtn.addEventListener("click", () => {
+      const arr = LS.get("slots", []); arr.splice(i, 1); LS.set("slots", arr); renderSlots();
+    });
+    wrap.appendChild(div);
+  });
+}
+$("slotSave").addEventListener("click", () => {
+  const name = $("slotName").value.trim() || ("スロット" + new Date().toLocaleString("ja-JP"));
+  const slots = LS.get("slots", []);
+  const exist = slots.findIndex(s => s.name === name);
+  const entry = { name, settings: collectSettings() };
+  if (exist >= 0) slots[exist] = entry; else slots.unshift(entry);
+  LS.set("slots", slots); $("slotName").value = ""; renderSlots();
+});
+
+// ---------- 履歴 ----------
+function addHistory(settings, thumb){
+  if (!settings) return;
+  const hist = LS.get("history", []);
+  hist.unshift({ date: new Date().toISOString(), settings, thumb });
+  LS.set("history", hist.slice(0, 30));
+  renderHistory();
+}
+function renderHistory(){
+  const hist = LS.get("history", []);
+  const wrap = $("historyList"); wrap.innerHTML = "";
+  if (!hist.length){ wrap.innerHTML = '<p class="note">履歴はまだありません</p>'; return; }
+  hist.forEach((h, i) => {
+    const div = document.createElement("div"); div.className = "listItem";
+    div.innerHTML = (h.thumb ? '<img alt="">' : '') +
+      '<div class="info"><div class="t"></div><div class="s"></div></div>' +
+      '<button class="btn-small">設定を復元</button><button class="btn-small">削除</button>';
+    if (h.thumb) div.querySelector("img").src = h.thumb;
+    div.querySelector(".t").textContent = new Date(h.date).toLocaleString("ja-JP");
+    div.querySelector(".s").textContent =
+      (h.settings.promptEn || h.settings.promptJa || "") + " ／ seed:" + h.settings.seed +
+      " ／ " + h.settings.seconds + "秒 " + h.settings.resPreset + " " + h.settings.mode;
+    const [loadBtn, delBtn] = div.querySelectorAll("button");
+    loadBtn.addEventListener("click", () => applySettings(h.settings));
+    delBtn.addEventListener("click", () => {
+      const arr = LS.get("history", []); arr.splice(i, 1); LS.set("history", arr); renderHistory();
+    });
+    wrap.appendChild(div);
+  });
+}
+$("historyClear").addEventListener("click", () => {
+  if (confirm("履歴を全部消しますか？")){ LS.set("history", []); renderHistory(); }
+});
+
+// ---------- 初期化 ----------
+loadSettings();
+buildLoraUI();
+syncGenericLabels();
+updateResInfo();
+updateFinalPreview();
+updateTranslateBtn();
+renderSlots();
+renderHistory();
+fetchBalance();
+</script>
+</body>
+</html>
