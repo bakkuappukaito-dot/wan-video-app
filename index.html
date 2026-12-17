@@ -74,6 +74,10 @@ input[type=file]{display:none}
 #sfxPanel label{display:block;margin:10px 0 4px}
 #continuationNote{display:none;margin-top:10px;padding:10px 12px;border:1px solid var(--accent2);border-radius:10px;background:var(--card2);font-size:13px}
 #sfxPanel input[type=range]{width:100%}
+#voiceSection audio{width:100%;margin:6px 0}
+#voiceSection input[type=range]{width:100%}
+#voiceStatusBox{display:none;margin-top:10px}
+#voiceMergeBox{margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
 .listItem{display:flex;gap:10px;align-items:center;border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:8px;background:var(--card2)}
 .listItem img{width:44px;height:44px;object-fit:cover;border-radius:8px;background:#000}
 .listItem .info{flex:1;min-width:0}
@@ -238,6 +242,7 @@ input[type=file]{display:none}
     <a id="downloadLink" download="wan-video.mp4" style="flex:1"><button style="width:100%">⬇ ダウンロード</button></a>
     <button id="hiresBtn" style="flex:1">⬆ 同じ設定で高解像度再生成</button>
     <button id="resultSfxBtn" style="flex:1">🔊 効果音をつける</button>
+    <button id="resultVoiceBtn" style="flex:1">🎙 声をつける</button>
   </div>
   <div class="row" style="margin-top:8px">
     <button id="resultContinueBtn" style="flex:1">↪ 続きを作る</button>
@@ -268,6 +273,58 @@ input[type=file]{display:none}
   <div id="sfxResult" style="display:none;margin-top:12px">
     <video id="sfxResultVideo" controls playsinline loop style="width:100%;border-radius:12px;background:#000"></video>
     <a id="sfxDownload" download="wan-video-sfx.mp4"><button style="width:100%;margin-top:8px">⬇ 音付き動画をダウンロード</button></a>
+  </div>
+</section>
+
+<section id="voiceSection">
+  <h2>🎙 声クローン</h2>
+  <p class="note">本人の同意を得た声のみ使用してください。参照音声と生成した声はこの端末内（IndexedDB）にだけ保存されます。生成時のみ参照音声がRunPodへ送信されます。</p>
+  <label>参照音声（3〜10秒推奨・はっきりした単独の声）</label>
+  <label class="uploadBtn" for="voiceRefInput" id="voiceRefLabel">🎙 参照音声を選ぶ（mp3 / wav / m4a）</label>
+  <input type="file" id="voiceRefInput" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg">
+  <div id="voiceRefWrap" style="display:none">
+    <p class="note" id="voiceRefInfo"></p>
+    <audio id="voiceRefPlayer" controls></audio>
+    <button class="btn-small btn-danger" id="voiceRefClearBtn">参照音声を消す</button>
+  </div>
+  <label>参照音声の文字起こし（参照音声で実際に喋っている内容）</label>
+  <textarea id="voiceRefText" placeholder="例：こんにちは、今日はいい天気ですね。"></textarea>
+  <label>喋らせたいセリフ</label>
+  <textarea id="voiceText" placeholder="例：やっほー、元気にしてた？"></textarea>
+  <button class="btn-primary" id="voiceGenerateBtn" style="margin-top:10px">▶ 声を生成する</button>
+  <p class="note" style="text-align:center;margin:8px 0 0">生成中は画面を閉じたり他のアプリに切り替えても大丈夫です。戻ってくれば続きから確認できます（動画生成とは別々に進みます）。5分で自動キャンセルします。</p>
+  <div id="voiceStatusBox">
+    <p id="voiceStatusText" style="margin:12px 0 0;font-weight:700"></p>
+    <div class="progress"><div id="voiceProgressBar"></div></div>
+    <div class="stats">
+      <div><div class="v" id="voiceElapsedVal">0:00</div><div class="k">経過</div></div>
+      <div><div class="v" id="voiceRemainVal">—</div><div class="k">自動停止まで</div></div>
+    </div>
+    <button class="btn-danger" id="voiceCancelBtn" style="width:100%;margin-top:10px">■ キャンセル</button>
+  </div>
+  <p class="note" id="voiceStatus"></p>
+  <div id="voiceResultWrap" style="display:none">
+    <label>生成した声</label>
+    <audio id="voiceResultPlayer" controls></audio>
+    <p class="note" id="voiceResultInfo"></p>
+    <a id="voiceDownload" download="voice-clone.wav"><button style="width:100%">⬇ wavをダウンロード</button></a>
+  </div>
+  <div id="voiceMergeBox">
+    <h2>🎙 動画に声をつける</h2>
+    <label>対象の動画（履歴または生成結果）</label>
+    <select id="voiceTargetSelect"><option value="">対象の動画を選んでください</option></select>
+    <p class="note" id="voiceTargetInfo">生成結果や履歴の「🎙 声をつける」ボタンからも対象を選べます。</p>
+    <label>音量 <span id="voiceVolVal">100%</span></label>
+    <input type="range" id="voiceVolume" min="0" max="150" value="100">
+    <label>開始タイミング（動画開始から何秒後）</label>
+    <input type="number" id="voiceOffset" min="0" step="0.1" value="0">
+    <p class="note">合成は動画の長さだけリアルタイムでかかります。合成中はこの画面を開いたままにしてください。声が動画より長い場合は動画の終わりで切れます。</p>
+    <button id="voiceMergeBtn" style="width:100%">声を合成する</button>
+    <p class="note" id="voiceMergeStatus"></p>
+    <div id="voiceMergeResult" style="display:none;margin-top:12px">
+      <video id="voiceMergeResultVideo" controls playsinline loop style="width:100%;border-radius:12px;background:#000"></video>
+      <a id="voiceMergeDownload" download="wan-video-voice.mp4"><button style="width:100%;margin-top:8px">⬇ 声付き動画をダウンロード</button></a>
+    </div>
   </div>
 </section>
 
@@ -733,7 +790,7 @@ function resumeActiveJob(){
   pollStatus();
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") resumeActiveJob();
+  if (document.visibilityState === "visible"){ resumeActiveJob(); resumeActiveVoiceJob(); }
 });
 
 async function startGeneration(override){
@@ -854,7 +911,7 @@ async function pollStatus(){
 function endJobUI(){
   currentJob = null;
   clearActiveJob();
-  releaseWakeLock();
+  if (!voiceJob) releaseWakeLock(); // 声生成が続いていればWake Lockは維持
   clearTimeout(pollTimer); clearInterval(tickTimer);
   $("generateBtn").disabled = false;
   $("statusBox").style.display = "none";
@@ -978,17 +1035,26 @@ $("slotSave").addEventListener("click", () => {
 
 // ---------- 動画履歴（IndexedDB） ----------
 // mp4本体はlocalStorageに入らないためIndexedDBに保存する。動画はこの端末内のみ。
-const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "inputImage";
+const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "inputImage", IDB_VOICE_STORE = "voice";
 let idbPromise = null;
 const activeVideoUrls = new Map();
 let lastResultBlob = null;
 let sfxTarget = null; // {blob, rec} 合成対象 // id -> object URL（再生中のみ保持し、閉じたら解放）
+// 声クローン用（動画ジョブとは独立。復帰用にlocalStorage activeVoiceJobを使う）
+let voiceRef = null;       // {blob, name, duration} 参照音声
+let voiceResult = null;    // {blob, sampleRate, text, date} 生成した声
+let voiceRefUrl = null, voiceResultUrl = null;
+let voiceJob = null, voicePollTimer = null, voiceTickTimer = null, voiceJobStart = 0;
+let voicePollInFlight = false, voiceDeadlineCheckDone = true;
+const VOICE_AUTO_CANCEL_MIN = 5;
+let voiceTargetOverride = null; // {blob, rec} ボタンから選んだ対象（履歴IDが無い場合）
+let voiceHistoryRecords = [];   // 対象選択肢用に履歴レコードを保持
 
 function idbOpen(){
   if (!window.indexedDB) return Promise.reject(new Error("IndexedDBが使えません"));
   if (idbPromise) return idbPromise;
   idbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 2);
+    const req = indexedDB.open(IDB_NAME, 3); // v3: voiceストア追加（既存ストアは保持）
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)){
@@ -997,6 +1063,9 @@ function idbOpen(){
       }
       if (!db.objectStoreNames.contains(IDB_IMAGE_STORE)){
         db.createObjectStore(IDB_IMAGE_STORE, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(IDB_VOICE_STORE)){
+        db.createObjectStore(IDB_VOICE_STORE, { keyPath: "id" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -1146,7 +1215,7 @@ function revokeVideoUrl(id){
   if (url){ URL.revokeObjectURL(url); activeVideoUrls.delete(id); }
 }
 function videoFileName(rec){
-  return "wan-" + String(rec.date || new Date().toISOString()).replace(/[:.]/g, "-") + (rec.isMerged ? "-merged" : rec.hasAudio ? "-sfx" : "") + "." + (rec.ext || "mp4");
+  return "wan-" + String(rec.date || new Date().toISOString()).replace(/[:.]/g, "-") + (rec.isMerged ? "-merged" : rec.hasVoice ? "-voice" : rec.hasAudio ? "-sfx" : "") + "." + (rec.ext || "mp4");
 }
 function loraSummary(rec){
   const names = (rec.loras || []).map(l => l.name || l.id);
@@ -1169,6 +1238,8 @@ async function renderVideoHistory(){
     return;
   }
   records = (records || []).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  voiceHistoryRecords = records;
+  updateVoiceTargetOptions();
   const total = records.reduce((sum, r) => sum + (r.size || (r.blob ? r.blob.size : 0)), 0);
   updateStorageInfo(records.length, total);
   wrap.innerHTML = "";
@@ -1192,6 +1263,7 @@ async function renderVideoHistory(){
         '<button class="btn-small playBtn">▶ 再生</button>' +
         '<button class="btn-small dlBtn">⬇ ダウンロード</button>' +
          '<button class="btn-small sfxBtn">🔊 効果音</button>' +
+        '<button class="btn-small voiceBtn">🎙 声をつける</button>' +
         '<button class="btn-small continueBtn">↪ 続きを作る</button>' +
         '<button class="btn-small restoreBtn">設定を復元</button>' +
         '<button class="btn-small delBtn">削除</button>' +
@@ -1202,7 +1274,7 @@ async function renderVideoHistory(){
     div.querySelector(".metaLine").textContent =
       (rec.width && rec.height ? rec.width + "×" + rec.height : (rec.resPreset ? rec.resPreset : "—")) +
       " ／ " + (rec.seconds || "—") + "秒 ／ seed:" + (rec.seed === null || rec.seed === undefined ? "—" : rec.seed) +
-      " ／ " + loraSummary(rec) + (rec.hasAudio ? " ／ 🔊音付き" : "") +
+      " ／ " + loraSummary(rec) + (rec.hasVoice ? " ／ 🎙声付き" : rec.hasAudio ? " ／ 🔊音付き" : "") +
       (rec.isMerged ? " ／ 🔗結合済み" : rec.isContinuation ? " ／ ↪延長" : "") +
       " ／ " + fmtBytes(rec.size || (rec.blob ? rec.blob.size : 0)) + cost;
 
@@ -1236,6 +1308,10 @@ async function renderVideoHistory(){
     div.querySelector(".sfxBtn").addEventListener("click", () => {
       if (!rec.blob){ alert("動画データが見つかりません"); return; }
       openSfxPanel(rec.blob, rec);
+    });
+    div.querySelector(".voiceBtn").addEventListener("click", () => {
+      if (!rec.blob){ alert("動画データが見つかりません"); return; }
+      openVoiceAttach(rec.blob, rec);
     });
     div.querySelector(".continueBtn").addEventListener("click", () => {
       if (!rec.blob){ alert("動画データが見つかりません"); return; }
@@ -1286,22 +1362,23 @@ function pickRecorderMime(){
   return "";
 }
 
-async function mergeSfx(){
-  if (!sfxTarget){ alert("対象の動画がありません"); return; }
-  const file = $("sfxFile").files[0];
-  if (!file){ alert("効果音ファイルを選んでください"); return; }
+// 効果音・声クローン共通の音声合成。opts: {targetBlob, targetRec, audioBlob, audioName,
+// volume(0〜1.5), offset(秒), loop, fade, kind:"sfx"|"voice", mergeBtn, statusFn,
+// resultWrap, resultVideo, downloadLink}
+async function mergeAudioToVideo(opts){
   if (!window.MediaRecorder){ alert("このブラウザは動画合成（MediaRecorder）に対応していません"); return; }
-  const btn = $("sfxMergeBtn"); btn.disabled = true;
-  const status = t => { $("sfxStatus").textContent = t; };
+  const btn = opts.mergeBtn; btn.disabled = true;
+  const status = opts.statusFn;
+  const kindLabel = opts.kind === "voice" ? "声" : "効果音";
   let videoUrl = null, actx = null;
   try{
-    status("効果音を読み込み中…");
+    status(kindLabel + "を読み込み中…");
     actx = new (window.AudioContext || window.webkitAudioContext)();
-    const audioBuf = await actx.decodeAudioData(await file.arrayBuffer());
+    const audioBuf = await actx.decodeAudioData(await opts.audioBlob.arrayBuffer());
 
     const video = document.createElement("video");
     video.muted = true; video.playsInline = true; video.preload = "auto";
-    videoUrl = URL.createObjectURL(sfxTarget.blob);
+    videoUrl = URL.createObjectURL(opts.targetBlob);
     video.src = videoUrl;
     await new Promise((res, rej) => {
       video.onloadedmetadata = res;
@@ -1318,7 +1395,7 @@ async function mergeSfx(){
     const stream = canvas.captureStream(30);
     const dest = actx.createMediaStreamDestination();
     const gain = actx.createGain();
-    gain.gain.value = Number($("sfxVolume").value) / 100;
+    gain.gain.value = opts.volume;
     gain.connect(dest);
     dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
 
@@ -1328,17 +1405,17 @@ async function mergeSfx(){
     recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
     const stopped = new Promise(res => { recorder.onstop = res; });
 
-    const offset = Math.max(0, Number($("sfxOffset").value) || 0);
+    const offset = Math.max(0, Number(opts.offset) || 0);
     const src = actx.createBufferSource();
     src.buffer = audioBuf;
-    src.loop = $("sfxLoop").checked;
+    src.loop = !!opts.loop;
     src.connect(gain);
 
     status("合成中…（約" + Math.ceil(duration) + "秒）画面を開いたまま待ってください");
     recorder.start(250);
     const t0 = actx.currentTime + 0.15;
     if (offset < duration) src.start(t0 + offset);
-    if ($("sfxFade").checked && duration > 1.2){
+    if (opts.fade && duration > 1.2){
       gain.gain.setValueAtTime(gain.gain.value, t0 + duration - 1);
       gain.gain.linearRampToValueAtTime(0, t0 + duration);
     }
@@ -1370,16 +1447,17 @@ async function mergeSfx(){
     const outBlob = new Blob(chunks, { type: outType });
     if (!outBlob.size) throw new Error("合成結果が空でした");
     const url = URL.createObjectURL(outBlob);
-    $("sfxResultVideo").src = url;
-    $("sfxDownload").href = url;
-    $("sfxDownload").download = "wan-video-sfx." + ext;
-    $("sfxResult").style.display = "block";
+    opts.resultVideo.src = url;
+    opts.downloadLink.href = url;
+    opts.downloadLink.download = "wan-video-" + (opts.kind === "voice" ? "voice" : "sfx") + "." + ext;
+    opts.resultWrap.style.display = "block";
 
-    // 履歴に音付きとして新規保存
-    const base = sfxTarget.rec || {};
+    // 履歴に音付き（声の場合は声付き）として新規保存
+    const base = opts.targetRec || {};
     const rec = Object.assign({}, base, {
       date: new Date().toISOString(), blob: outBlob, size: outBlob.size,
-      hasAudio: true, audioName: file.name, ext: ext,
+      hasAudio: true, hasVoice: opts.kind === "voice" ? true : !!base.hasVoice,
+      audioKind: opts.kind, audioName: opts.audioName || "", ext: ext,
       prompt: base.prompt || (lastSettings ? (lastSettings.promptEn || lastSettings.promptJa || "") : ""),
       settings: base.settings || lastSettings || null
     });
@@ -1387,7 +1465,7 @@ async function mergeSfx(){
     try{
       await idbAdd(rec);
       await renderVideoHistory();
-      status("完了しました。音付き動画を履歴にも保存しました（" + ext + " / " + fmtBytes(outBlob.size) + "）。");
+      status("完了しました。" + (opts.kind === "voice" ? "声付き" : "音付き") + "動画を履歴にも保存しました（" + ext + " / " + fmtBytes(outBlob.size) + "）。");
     }catch(e){
       status("完了しました（履歴保存は失敗: " + (e && e.message ? e.message : e) + "）。ダウンロードして保管してください。");
     }
@@ -1399,7 +1477,349 @@ async function mergeSfx(){
     if (actx) actx.close().catch(() => {});
   }
 }
+function mergeSfx(){
+  if (!sfxTarget){ alert("対象の動画がありません"); return; }
+  const file = $("sfxFile").files[0];
+  if (!file){ alert("効果音ファイルを選んでください"); return; }
+  mergeAudioToVideo({
+    targetBlob: sfxTarget.blob, targetRec: sfxTarget.rec,
+    audioBlob: file, audioName: file.name,
+    volume: Number($("sfxVolume").value) / 100,
+    offset: Number($("sfxOffset").value) || 0,
+    loop: $("sfxLoop").checked, fade: $("sfxFade").checked,
+    kind: "sfx", mergeBtn: $("sfxMergeBtn"),
+    statusFn: t => { $("sfxStatus").textContent = t; },
+    resultWrap: $("sfxResult"), resultVideo: $("sfxResultVideo"), downloadLink: $("sfxDownload")
+  });
+}
 $("sfxMergeBtn").addEventListener("click", mergeSfx);
+
+// ---------- 声クローン ----------
+// 同じRunPodエンドポイントへ mode:"tts_clone" で送信する。動画ジョブとは独立に
+// ポーリングし、復帰用ジョブ情報はlocalStorageの activeVoiceJob に保存する。
+// 参照音声と生成した声はIndexedDBの voice ストア（id:"ref" / "result"）に保存する。
+function audioDuration(blob){
+  return new Promise(resolve => {
+    const a = document.createElement("audio");
+    const url = URL.createObjectURL(blob);
+    const done = v => { URL.revokeObjectURL(url); resolve(v); };
+    const timer = setTimeout(() => done(null), 10000);
+    a.onloadedmetadata = () => { clearTimeout(timer); done(isFinite(a.duration) ? a.duration : null); };
+    a.onerror = () => { clearTimeout(timer); done(null); };
+    a.src = url;
+  });
+}
+function setVoiceRef(blob, name, duration, restored){
+  if (voiceRefUrl) URL.revokeObjectURL(voiceRefUrl);
+  voiceRef = { blob: blob, name: name || "参照音声", duration: duration || null };
+  voiceRefUrl = URL.createObjectURL(blob);
+  $("voiceRefPlayer").src = voiceRefUrl;
+  $("voiceRefWrap").style.display = "block";
+  $("voiceRefLabel").textContent = "🎙 参照音声を変更する";
+  let info = voiceRef.name + "（" + fmtBytes(blob.size) +
+    (duration ? " ／ " + duration.toFixed(1) + "秒" : "") +
+    (restored ? " ／ この端末内から復元済み" : " ／ この端末内に保存済み") + "）";
+  if (duration && (duration < 3 || duration > 10))
+    info += " ⚠ 3〜10秒が推奨です（このままでも生成は試せます）";
+  $("voiceRefInfo").textContent = info;
+}
+async function persistVoiceRecord(id, rec){
+  try{ await idbTx("readwrite", store => store.put(Object.assign({ id: id }, rec)), IDB_VOICE_STORE); }
+  catch(e){ /* IndexedDB不可時はメモリ内のみで続行 */ }
+}
+$("voiceRefInput").addEventListener("change", async e => {
+  const file = e.target.files[0]; if (!file) return;
+  const duration = await audioDuration(file);
+  setVoiceRef(file, file.name, duration, false);
+  persistVoiceRecord("ref", { blob: file, name: file.name, duration: duration, savedAt: Date.now() });
+});
+$("voiceRefClearBtn").addEventListener("click", async () => {
+  voiceRef = null;
+  $("voiceRefInput").value = "";
+  if (voiceRefUrl){ URL.revokeObjectURL(voiceRefUrl); voiceRefUrl = null; }
+  $("voiceRefPlayer").removeAttribute("src");
+  $("voiceRefWrap").style.display = "none";
+  $("voiceRefLabel").textContent = "🎙 参照音声を選ぶ（mp3 / wav / m4a）";
+  try{ await idbTx("readwrite", store => store.delete("ref"), IDB_VOICE_STORE); }catch(e){}
+});
+function setVoiceResult(blob, meta){
+  if (voiceResultUrl) URL.revokeObjectURL(voiceResultUrl);
+  voiceResult = Object.assign({ blob: blob }, meta || {});
+  voiceResultUrl = URL.createObjectURL(blob);
+  $("voiceResultPlayer").src = voiceResultUrl;
+  $("voiceDownload").href = voiceResultUrl;
+  $("voiceDownload").download = "voice-clone-" +
+    new Date(voiceResult.date || Date.now()).toISOString().replace(/[:.]/g, "-") + ".wav";
+  $("voiceResultWrap").style.display = "block";
+  $("voiceResultInfo").textContent =
+    (voiceResult.text ? "「" + voiceResult.text + "」 ／ " : "") +
+    fmtBytes(blob.size) +
+    (voiceResult.sampleRate ? " ／ " + voiceResult.sampleRate + "Hz" : "") +
+    "（この端末内に保存済み。再読み込み後も動画に付けられます）";
+}
+async function restoreVoice(){
+  try{
+    const ref = await idbTx("readonly", store => store.get("ref"), IDB_VOICE_STORE);
+    if (ref && ref.blob && !voiceRef) setVoiceRef(ref.blob, ref.name, ref.duration, true);
+  }catch(e){}
+  try{
+    const res = await idbTx("readonly", store => store.get("result"), IDB_VOICE_STORE);
+    if (res && res.blob && !voiceResult)
+      setVoiceResult(res.blob, { sampleRate: res.sampleRate, text: res.text, date: res.date });
+  }catch(e){}
+}
+// 文字起こし・セリフはlocalStorageに保持
+$("voiceRefText").value = LS.get("voiceRefText", "");
+$("voiceText").value = LS.get("voiceText", "");
+$("voiceRefText").addEventListener("input", e => LS.set("voiceRefText", e.target.value));
+$("voiceText").addEventListener("input", e => LS.set("voiceText", e.target.value));
+$("voiceVolume").addEventListener("input", () => { $("voiceVolVal").textContent = $("voiceVolume").value + "%"; });
+
+// --- 動画への声付け（対象選択） ---
+function updateVoiceTargetOptions(){
+  const sel = $("voiceTargetSelect");
+  const prev = sel.value;
+  sel.innerHTML = "";
+  const add = (value, label) => {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = label; sel.appendChild(o);
+  };
+  add("", "対象の動画を選んでください");
+  if (voiceTargetOverride)
+    add("__override", "選択した動画" + (voiceTargetOverride.rec && voiceTargetOverride.rec.date
+      ? "（" + new Date(voiceTargetOverride.rec.date).toLocaleString("ja-JP") + "）" : "（生成結果）"));
+  if (lastResultBlob) add("__result", "生成結果の動画");
+  voiceHistoryRecords.forEach(rec => {
+    add(String(rec.id),
+      new Date(rec.date).toLocaleString("ja-JP") + " ／ " +
+      String(rec.promptJa || rec.promptEn || rec.prompt || "（プロンプトなし）").slice(0, 24) +
+      (rec.hasVoice ? " ／ 🎙声付き" : ""));
+  });
+  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+}
+function describeVoiceTarget(){
+  const v = $("voiceTargetSelect").value;
+  if (!v) return "生成結果や履歴の「🎙 声をつける」ボタンからも対象を選べます。";
+  const opt = $("voiceTargetSelect").selectedOptions[0];
+  return "対象: " + (opt ? opt.textContent : v);
+}
+$("voiceTargetSelect").addEventListener("change", () => {
+  if ($("voiceTargetSelect").value !== "__override") voiceTargetOverride = null;
+  $("voiceTargetInfo").textContent = describeVoiceTarget();
+});
+function openVoiceAttach(blob, rec){
+  if (rec && rec.id !== null && rec.id !== undefined){
+    voiceTargetOverride = null;
+    updateVoiceTargetOptions();
+    $("voiceTargetSelect").value = String(rec.id);
+  }else{
+    voiceTargetOverride = { blob: blob, rec: rec || null };
+    updateVoiceTargetOptions();
+    $("voiceTargetSelect").value = "__override";
+  }
+  $("voiceTargetInfo").textContent = describeVoiceTarget() + "（" + fmtBytes(blob.size) + "）";
+  $("voiceMergeStatus").textContent = voiceResult
+    ? "生成済みの声を合成できます。"
+    : "先に上の「声を生成する」で声を作ってください（生成済みの声があれば自動で復元されます）。";
+  $("voiceMergeBox").scrollIntoView({ behavior: "smooth" });
+}
+$("resultVoiceBtn").addEventListener("click", () => {
+  if (!lastResultBlob){ alert("先に動画を生成してください"); return; }
+  openVoiceAttach(lastResultBlob, lastResultRec);
+});
+async function resolveVoiceTarget(){
+  const v = $("voiceTargetSelect").value;
+  if (!v) return null;
+  if (v === "__override") return voiceTargetOverride;
+  if (v === "__result")
+    return lastResultBlob ? { blob: lastResultBlob, rec: lastResultRec } : null;
+  const id = Number(v);
+  let rec = voiceHistoryRecords.find(r => r.id === id) || null;
+  if (!rec || !rec.blob) rec = await idbGet(id).catch(() => null);
+  return rec && rec.blob ? { blob: rec.blob, rec: rec } : null;
+}
+$("voiceMergeBtn").addEventListener("click", async () => {
+  if (!voiceResult || !voiceResult.blob){ alert("先に声を生成してください"); return; }
+  const target = await resolveVoiceTarget();
+  if (!target || !target.blob){ alert("対象の動画を選んでください"); return; }
+  mergeAudioToVideo({
+    targetBlob: target.blob, targetRec: target.rec,
+    audioBlob: voiceResult.blob, audioName: "voice-clone.wav",
+    volume: Number($("voiceVolume").value) / 100,
+    offset: Number($("voiceOffset").value) || 0,
+    loop: false, fade: false,
+    kind: "voice", mergeBtn: $("voiceMergeBtn"),
+    statusFn: t => { $("voiceMergeStatus").textContent = t; },
+    resultWrap: $("voiceMergeResult"), resultVideo: $("voiceMergeResultVideo"),
+    downloadLink: $("voiceMergeDownload")
+  });
+});
+
+// --- 声生成ジョブ（送信・ポーリング・復帰） ---
+function saveActiveVoiceJob(text, refText){
+  if (!voiceJob) return;
+  LS.set("activeVoiceJob", {
+    jobId: voiceJob,
+    endpoint: $("endpointId").value.trim(),
+    startTime: voiceJobStart,
+    autoCancelMinutes: VOICE_AUTO_CANCEL_MIN,
+    text: text || "", refText: refText || ""
+  });
+}
+function clearActiveVoiceJob(){ LS.set("activeVoiceJob", null); }
+function startVoiceTimers(){
+  clearInterval(voiceTickTimer);
+  voiceTickTimer = setInterval(() => {
+    const elapsed = (Date.now() - voiceJobStart) / 1000;
+    const limit = VOICE_AUTO_CANCEL_MIN * 60;
+    $("voiceElapsedVal").textContent = fmtTime(elapsed);
+    $("voiceRemainVal").textContent = fmtTime(limit - elapsed);
+    $("voiceProgressBar").style.width = Math.min(95, 5 + elapsed / limit * 90) + "%";
+    if (elapsed >= limit && voiceJob && voiceDeadlineCheckDone){
+      $("voiceStatusText").textContent = "⏰ 自動キャンセル中（5分に到達）…";
+      cancelVoiceJob(true);
+    }
+  }, 1000);
+}
+function endVoiceJobUI(){
+  voiceJob = null;
+  clearActiveVoiceJob();
+  if (!currentJob) releaseWakeLock();
+  clearTimeout(voicePollTimer); clearInterval(voiceTickTimer);
+  $("voiceGenerateBtn").disabled = false;
+  $("voiceStatusBox").style.display = "none";
+}
+async function cancelVoiceJob(auto){
+  if (!voiceJob) return;
+  const id = voiceJob;
+  try{ await fetch(jobUrl("/cancel/" + id), { method:"POST", headers: rpHeaders() }); }catch(e){}
+  endVoiceJobUI();
+  $("voiceStatus").textContent = auto
+    ? "⏰ 5分に達したため声生成を自動キャンセルしました。課金を止めています。"
+    : "声生成をキャンセルしました。";
+  fetchBalance();
+}
+$("voiceCancelBtn").addEventListener("click", () => cancelVoiceJob(false));
+
+async function startVoiceGeneration(){
+  if (voiceJob){ alert("声を生成中です"); return; }
+  if (!$("apiKey").value.trim()){ alert("RunPod APIキーを設定してください"); $("settingsDetails").open = true; return; }
+  if (!voiceRef || !voiceRef.blob){ alert("参照音声を選んでください"); return; }
+  const refText = $("voiceRefText").value.trim();
+  const text = $("voiceText").value.trim();
+  if (!refText){ alert("参照音声の文字起こしを入力してください"); return; }
+  if (!text){ alert("喋らせたいセリフを入力してください"); return; }
+  $("voiceStatus").textContent = "";
+  $("voiceGenerateBtn").disabled = true;
+  $("voiceStatusBox").style.display = "block";
+  $("voiceStatusText").textContent = "ジョブを送信中…";
+  $("voiceProgressBar").style.width = "5%";
+  try{
+    const input = {
+      mode: "tts_clone",
+      text: text,
+      ref_audio_base64: await blobToBase64(voiceRef.blob),
+      ref_text: refText,
+      language: "ja"
+    };
+    const res = await fetch(jobUrl("/run"), { method:"POST", headers: rpHeaders(), body: JSON.stringify({ input }) });
+    const data = await res.json();
+    if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0, 500));
+    voiceJob = data.id;
+    voiceJobStart = Date.now();
+    voiceDeadlineCheckDone = true;
+    saveActiveVoiceJob(text, refText);
+    acquireWakeLock();
+    startVoiceTimers();
+    pollVoiceStatus();
+  }catch(e){
+    $("voiceGenerateBtn").disabled = false;
+    $("voiceStatusBox").style.display = "none";
+    $("voiceStatus").textContent = "⚠ 声生成の開始に失敗しました。" + e.message;
+  }
+}
+$("voiceGenerateBtn").addEventListener("click", startVoiceGeneration);
+
+async function pollVoiceStatus(){
+  clearTimeout(voicePollTimer);
+  if (!voiceJob || voicePollInFlight) return;
+  voicePollInFlight = true;
+  try{
+    const res = await fetch(jobUrl("/status/" + voiceJob), { headers: rpHeaders() });
+    const data = await res.json();
+    const st = data.status;
+    if (st === "IN_QUEUE"){ voiceDeadlineCheckDone = true; $("voiceStatusText").textContent = "⏳ キュー待ち（ワーカー起動中かも）…"; }
+    else if (st === "IN_PROGRESS"){ voiceDeadlineCheckDone = true; $("voiceStatusText").textContent = "🎙 声を生成中…"; }
+    else if (st === "COMPLETED"){ voicePollInFlight = false; await finishVoiceJob(data); return; }
+    else if (st === "FAILED" || st === "CANCELLED" || st === "TIMED_OUT"){
+      endVoiceJobUI();
+      $("voiceStatus").textContent = "⚠ " +
+        (st === "FAILED" ? "声生成に失敗しました。" : "声生成ジョブが終了しました（" + st + "）。") +
+        (data.error ? " " + data.error : "");
+      fetchBalance();
+      voicePollInFlight = false;
+      return;
+    }
+  }catch(e){ /* 一時的な通信エラーは次のポーリングで回復を試みる */ }
+  voicePollInFlight = false;
+  if (voiceJob) voicePollTimer = setTimeout(pollVoiceStatus, 5000);
+}
+
+async function finishVoiceJob(data){
+  const saved = LS.get("activeVoiceJob", null);
+  const out = data.output || {};
+  const b64 = out.audio || out.audio_base64 || (out.output && out.output.audio);
+  endVoiceJobUI();
+  if (!b64){
+    $("voiceStatus").textContent = "⚠ 完了しましたが音声データが見つかりません。" + JSON.stringify(out).slice(0, 500);
+    return;
+  }
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const blob = new Blob([bytes], { type: "audio/wav" });
+  const meta = {
+    sampleRate: out.sample_rate || null,
+    text: saved ? saved.text : $("voiceText").value.trim(),
+    date: new Date().toISOString()
+  };
+  setVoiceResult(blob, meta);
+  persistVoiceRecord("result", Object.assign({ blob: blob }, meta));
+  $("voiceStatus").textContent = "✅ 声の生成が完了しました。下の「動画に声をつける」で動画に合成できます。";
+  beep();
+  fetchBalance();
+  $("voiceResultWrap").scrollIntoView({ behavior: "smooth" });
+}
+
+function resumeActiveVoiceJob(){
+  if (voiceJob){ // このページで生成中: 復帰時に即確認＋Wake Lock再取得
+    acquireWakeLock();
+    pollVoiceStatus();
+    return;
+  }
+  const saved = LS.get("activeVoiceJob", null);
+  if (!saved || !saved.jobId) return;
+  if (!$("apiKey").value.trim()){
+    $("voiceStatus").textContent = "↩ 前回の声生成ジョブが残っています。RunPod APIキーを入力すると続きを確認できます。";
+    return;
+  }
+  voiceJob = saved.jobId;
+  voiceJobStart = saved.startTime || Date.now();
+  if (saved.endpoint) $("endpointId").value = saved.endpoint;
+  if (saved.text && !$("voiceText").value) $("voiceText").value = saved.text;
+  if (saved.refText && !$("voiceRefText").value) $("voiceRefText").value = saved.refText;
+  $("voiceGenerateBtn").disabled = true;
+  $("voiceStatusBox").style.display = "block";
+  const elapsed = (Date.now() - voiceJobStart) / 1000;
+  const deadlinePassed = elapsed >= VOICE_AUTO_CANCEL_MIN * 60;
+  // 期限切れでもまず状態確認を優先する（完了済みなら結果を受け取る）
+  voiceDeadlineCheckDone = !deadlinePassed;
+  $("voiceStatusText").textContent = deadlinePassed
+    ? "↩ 前回の声生成を確認中…（自動停止の期限を過ぎています。まだ実行中ならキャンセルします）"
+    : "↩ 前回の声生成の続きを確認中…";
+  acquireWakeLock();
+  startVoiceTimers();
+  pollVoiceStatus();
+}
 
 // ---------- 続き生成（動画延長）＋結合 ----------
 // 元動画の最終フレームを入力画像にして続きを生成し、完了後に前後を結合できる。
@@ -1611,6 +2031,7 @@ async function concatContinuation(){
 
     lastResultBlob = outBlob;
     lastResultRec = Object.assign({}, rec, { id: mergedId });
+    updateVoiceTargetOptions();
     const url = URL.createObjectURL(outBlob);
     $("resultVideo").src = url;
     $("downloadLink").href = url;
@@ -1683,9 +2104,11 @@ updateTranslateBtn();
 renderSlots();
 renderVideoHistory();
 restoreInputImage();
+restoreVoice(); // 参照音声・生成済みの声を復元する
 initFx();
 fetchBalance();
 resumeActiveJob(); // 前回の生成が残っていれば続きから確認する
+resumeActiveVoiceJob(); // 前回の声生成が残っていれば続きから確認する
 </script>
 </body>
 </html>
