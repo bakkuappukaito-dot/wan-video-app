@@ -202,6 +202,7 @@ input[type=file]{display:none}
   <p class="note" id="resInfo">画像を選ぶと縦横比から自動計算します</p>
   <label>長さ：<span id="secVal">5</span>秒</label>
   <div class="sliderRow"><span>5秒</span><input type="range" id="seconds" min="5" max="15" step="1" value="5"><span>15秒</span></div>
+  <p class="note" id="secondsNote"></p>
   <label>モード</label>
   <div class="seg" id="modeSeg">
     <button data-mode="fast" class="on">高速（8step）</button>
@@ -560,6 +561,22 @@ function computeDims(){
 function updateResInfo(){
   const d = computeDims();
   $("resInfo").textContent = "生成サイズ: " + d.width + "×" + d.height + (imageData ? "" : "（画像未選択のため縦長想定）");
+  updateSecondsNote();
+}
+function updateSecondsNote(){
+  const sec = Number($("seconds").value) || 5;
+  const frames = sec * 16 + 1;
+  // ワーカーは81フレーム窓を32フレーム重ねてずらす（長尺は窓の数だけ計算が増える）
+  const windows = frames <= 81 ? 1 : 1 + Math.ceil((frames - 81) / 49);
+  const resFactor = Math.pow(resPreset / 624, 2);
+  const modeFactor = mode === "face" ? 2.5 : 1;
+  const estSec = Math.round((60 + windows * 75) * resFactor * modeFactor);
+  const estCost = estSec * COST_PER_SEC;
+  let msg = "目安: 約" + Math.ceil(estSec / 60) + "分・" + fmtJPY(estCost) + "前後（ホストや混雑で前後します）";
+  if (sec > 5) msg += "。5秒超は81フレーム窓をずらして生成するため、長くするほど時間とコストが増えます";
+  if (sec > 10 && resPreset >= 720) msg += "。⚠ 10秒超＋本命720はメモリ不足になりやすいので、標準624以下がおすすめです";
+  else if (sec > 10) msg += "。10秒超は標準624以下が安定します";
+  $("secondsNote").textContent = msg;
 }
 $("resSeg").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
@@ -571,8 +588,9 @@ $("modeSeg").addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
   mode = b.dataset.mode;
   [...$("modeSeg").children].forEach(x => x.classList.toggle("on", x === b));
+  updateSecondsNote();
 });
-$("seconds").addEventListener("input", e => $("secVal").textContent = e.target.value);
+$("seconds").addEventListener("input", e => { $("secVal").textContent = e.target.value; updateSecondsNote(); });
 $("seedRandom").addEventListener("click", () => $("seed").value = Math.floor(Math.random() * 2**31));
 $("seedLast").addEventListener("click", () => { if (lastSeed !== null) $("seed").value = lastSeed; });
 
