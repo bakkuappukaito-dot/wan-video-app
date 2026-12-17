@@ -75,6 +75,18 @@ input[type=file]{display:none}
 .listItem .info{flex:1;min-width:0}
 .listItem .t{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .listItem .s{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.videoItem{border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:8px;background:var(--card2)}
+.videoItem .head{display:flex;gap:10px;align-items:center;cursor:pointer}
+.videoItem img,.videoItem .noThumb{width:56px;height:56px;object-fit:cover;border-radius:8px;background:#000;flex:0 0 auto}
+.videoItem .noThumb{display:flex;align-items:center;justify-content:center;font-size:22px}
+.videoItem .info{flex:1;min-width:0}
+.videoItem .t{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.videoItem .s{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.videoItem .player{display:none;margin-top:8px}
+.videoItem .player.open{display:block}
+.videoItem video{width:100%;border-radius:10px;background:#000}
+.videoItem .actions{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.videoItem .actions button{flex:1;min-width:70px}
 </style>
 </head>
 <body>
@@ -229,9 +241,16 @@ input[type=file]{display:none}
 </section>
 
 <section>
-  <h2>履歴（この端末内のみ）</h2>
-  <div id="historyList"></div>
-  <button class="btn-small" id="historyClear">履歴を全部消す</button>
+  <h2>🎞 過去の動画（この端末内のみ）</h2>
+  <p class="note">生成した動画はこのスマホのブラウザ内（IndexedDB）にだけ保存されます。サーバーやクラウドには送られません。ブラウザのサイトデータを消すと動画も消えるので、大事なものはダウンロードして保管してください。</p>
+  <p class="note" id="videoStorageInfo">保存容量を確認中…</p>
+  <p class="note" id="videoHistoryStatus"></p>
+  <div id="videoHistoryList"></div>
+  <div id="legacyHistoryWrap" style="display:none">
+    <label>設定のみの履歴（旧形式・動画なし）</label>
+    <div id="historyList"></div>
+  </div>
+  <button class="btn-small btn-danger" id="historyClear">動画履歴を全部消す</button>
 </section>
 
 </main>
@@ -311,7 +330,7 @@ const LORAS = [
 let imageData = null;      // {base64, w, h, thumb}
 let resPreset = 624, mode = "fast";
 let currentJob = null, pollTimer = null, tickTimer = null, jobStart = 0, balanceBefore = null;
-let lastSeed = LS.get("lastSeed", null), lastSettings = null, genericTouched = false;
+let lastSeed = LS.get("lastSeed", null), lastSettings = null, genericTouched = false, pendingMeta = null;
 
 // ---------- 設定の保存・復元 ----------
 const SETTING_IDS = ["apiKey","endpointId","autoCancelMin","jpyRate","clearImageAfter","translateProvider",
@@ -619,6 +638,15 @@ async function startGeneration(override){
   if (settings.negative.trim()) input.negative_prompt = settings.negative.trim();
 
   lastSettings = Object.assign({}, settings, { seed: String(seed) });
+  pendingMeta = {
+    prompt: prompt, promptJa: settings.promptJa, promptEn: settings.promptEn,
+    seed: seed, width: dims.width, height: dims.height,
+    resPreset: settings.resPreset, seconds: settings.seconds, mode: settings.mode,
+    generic: settings.generic,
+    loras: selectedLoras().map(l => ({id:l.id, name:l.name, hw:l.hw, lw:l.lw})),
+    settings: lastSettings,
+    thumb: imageData ? imageData.thumb : null
+  };
   balanceBefore = await fetchBalance();
 
   $("generateBtn").disabled = true;
@@ -705,7 +733,8 @@ async function finishJob(data){
   if (!b64){ showError("完了しましたが動画データが見つかりません。\n" + JSON.stringify(out).slice(0, 500)); return; }
   const bin = atob(b64), bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const url = URL.createObjectURL(new Blob([bytes], {type:"video/mp4"}));
+  const videoBlob = new Blob([bytes], {type:"video/mp4"});
+  const url = URL.createObjectURL(videoBlob);
   $("resultVideo").src = url;
   $("downloadLink").href = url;
   $("downloadLink").download = "wan-" + new Date().toISOString().replace(/[:.]/g, "-") + ".mp4";
@@ -715,8 +744,10 @@ async function finishJob(data){
   const balanceAfter = await fetchBalance();
   let info = "シード: " + (lastSettings ? lastSettings.seed : "—");
   if (execSec) info += " ／ 実行時間: " + fmtTime(execSec);
+  let costUSD = null;
   if (balanceBefore !== null && balanceAfter !== null){
     const diff = balanceBefore - balanceAfter;
+    costUSD = diff;
     info += " ／ 実コスト: " + fmtMoney(diff);
     info += " ／ 残高: " + fmtJPY(balanceBefore) + " → " + fmtJPY(balanceAfter) +
             "（" + fmtUSD(balanceBefore) + " → " + fmtUSD(balanceAfter) + "）";
@@ -725,7 +756,8 @@ async function finishJob(data){
   lastSeed = lastSettings ? Number(lastSettings.seed) : null;
   LS.set("lastSeed", lastSeed);
 
-  addHistory(lastSettings, imageData ? imageData.thumb : null);
+  const saved = await saveVideoHistory(videoBlob, costUSD, execSec);
+  if (!saved) addHistory(lastSettings, imageData ? imageData.thumb : null); // IndexedDB不可時のみ旧形式へ
   beep();
   $("resultBox").scrollIntoView({behavior:"smooth"});
 
@@ -779,7 +811,210 @@ $("slotSave").addEventListener("click", () => {
   LS.set("slots", slots); $("slotName").value = ""; renderSlots();
 });
 
-// ---------- 履歴 ----------
+// ---------- 動画履歴（IndexedDB） ----------
+// mp4本体はlocalStorageに入らないためIndexedDBに保存する。動画はこの端末内のみ。
+const IDB_NAME = "wan-video-app", IDB_STORE = "videos";
+let idbPromise = null;
+const activeVideoUrls = new Map(); // id -> object URL（再生中のみ保持し、閉じたら解放）
+
+function idbOpen(){
+  if (!window.indexedDB) return Promise.reject(new Error("IndexedDBが使えません"));
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)){
+        const store = db.createObjectStore(IDB_STORE, { keyPath: "id", autoIncrement: true });
+        store.createIndex("date", "date", { unique: false });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => { idbPromise = null; reject(req.error || new Error("IndexedDBを開けませんでした")); };
+    req.onblocked = () => { idbPromise = null; reject(new Error("IndexedDBが他のタブにブロックされています")); };
+  });
+  return idbPromise;
+}
+function idbTx(mode, fn){
+  return idbOpen().then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, mode);
+    const store = tx.objectStore(IDB_STORE);
+    let result;
+    try{ result = fn(store); }catch(e){ reject(e); return; }
+    tx.oncomplete = () => resolve(result && result._value !== undefined ? result._value : result);
+    tx.onerror = () => reject(tx.error || new Error("IndexedDB操作に失敗しました"));
+    tx.onabort = () => reject(tx.error || new Error("IndexedDB操作が中断されました"));
+    if (result && typeof result === "object" && "onsuccess" in result){
+      result.onsuccess = () => { result._value = result.result; };
+      result.onerror = () => reject(result.error);
+    }
+  }));
+}
+const idbAdd = rec => idbTx("readwrite", store => store.add(rec));
+const idbGetAll = () => idbTx("readonly", store => store.getAll());
+const idbDelete = id => idbTx("readwrite", store => store.delete(id));
+const idbClear = () => idbTx("readwrite", store => store.clear());
+
+function fmtBytes(n){
+  if (!isFinite(n) || n === null || n === undefined) return "—";
+  if (n < 1024) return n + " B";
+  if (n < 1024**2) return (n/1024).toFixed(1) + " KB";
+  if (n < 1024**3) return (n/1024**2).toFixed(1) + " MB";
+  return (n/1024**3).toFixed(2) + " GB";
+}
+async function updateStorageInfo(count, totalBytes){
+  const el = $("videoStorageInfo");
+  let text = "保存済み: " + count + "本 ／ 動画合計 " + fmtBytes(totalBytes);
+  try{
+    if (navigator.storage && navigator.storage.estimate){
+      const est = await navigator.storage.estimate();
+      if (est && isFinite(est.usage))
+        text += " ／ このサイトの使用量 " + fmtBytes(est.usage) +
+                (isFinite(est.quota) && est.quota > 0 ? "（上限目安 " + fmtBytes(est.quota) + "）" : "");
+    }
+  }catch(e){}
+  el.textContent = text;
+}
+
+async function saveVideoHistory(blob, costUSD, execSec){
+  const meta = pendingMeta || {};
+  const rec = {
+    date: new Date().toISOString(),
+    blob: blob,
+    size: blob.size,
+    prompt: meta.prompt || (lastSettings ? (lastSettings.promptEn || lastSettings.promptJa || "") : ""),
+    promptJa: meta.promptJa || "", promptEn: meta.promptEn || "",
+    seed: meta.seed !== undefined ? meta.seed : (lastSettings ? Number(lastSettings.seed) : null),
+    width: meta.width || null, height: meta.height || null,
+    resPreset: meta.resPreset || (lastSettings ? lastSettings.resPreset : null),
+    seconds: meta.seconds || (lastSettings ? lastSettings.seconds : null),
+    mode: meta.mode || (lastSettings ? lastSettings.mode : null),
+    generic: !!meta.generic,
+    loras: meta.loras || [],
+    costUSD: (costUSD === null || costUSD === undefined) ? null : costUSD,
+    costJPY: (costUSD === null || costUSD === undefined) ? null : costUSD * jpyRate(),
+    fxRate: jpyRate(),
+    execSec: execSec || null,
+    thumb: meta.thumb || null,
+    settings: meta.settings || lastSettings || null
+  };
+  try{
+    await idbAdd(rec);
+    $("videoHistoryStatus").textContent = "この動画を履歴に保存しました（この端末内のみ）。";
+    await renderVideoHistory();
+    return true;
+  }catch(e){
+    $("videoHistoryStatus").textContent =
+      "⚠ 動画を履歴に保存できませんでした（" + (e && e.message ? e.message : e) +
+      "）。ダウンロードして保管してください。設定のみ旧形式の履歴に残します。";
+    await renderVideoHistory();
+    return false;
+  }
+}
+
+function revokeVideoUrl(id){
+  const url = activeVideoUrls.get(id);
+  if (url){ URL.revokeObjectURL(url); activeVideoUrls.delete(id); }
+}
+function videoFileName(rec){
+  return "wan-" + String(rec.date || new Date().toISOString()).replace(/[:.]/g, "-") + ".mp4";
+}
+function loraSummary(rec){
+  const names = (rec.loras || []).map(l => l.name || l.id);
+  if (rec.generic) names.unshift("汎用NSFW");
+  return names.length ? names.join("、") : "LoRAなし";
+}
+
+async function renderVideoHistory(){
+  const wrap = $("videoHistoryList");
+  // 再描画前に再生用URLを解放
+  [...activeVideoUrls.keys()].forEach(revokeVideoUrl);
+  let records;
+  try{
+    records = await idbGetAll();
+  }catch(e){
+    wrap.innerHTML = '<p class="note">⚠ このブラウザでは動画履歴（IndexedDB）が使えません（' +
+      (e && e.message ? e.message : e) + '）。生成した動画はその場でダウンロードしてください。</p>';
+    updateStorageInfo(0, 0);
+    renderHistory();
+    return;
+  }
+  records = (records || []).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  const total = records.reduce((sum, r) => sum + (r.size || (r.blob ? r.blob.size : 0)), 0);
+  updateStorageInfo(records.length, total);
+  wrap.innerHTML = "";
+  if (!records.length){
+    wrap.innerHTML = '<p class="note">過去の動画はまだありません。生成すると自動でここに保存されます。</p>';
+  }
+  records.forEach(rec => {
+    const div = document.createElement("div"); div.className = "videoItem";
+    const cost = rec.costJPY !== null && rec.costJPY !== undefined
+      ? " ／ ¥" + (Math.abs(rec.costJPY) < 100 ? rec.costJPY.toFixed(1) : Math.round(rec.costJPY).toLocaleString("ja-JP")) +
+        (rec.costUSD !== null && rec.costUSD !== undefined ? "（" + fmtUSD(rec.costUSD) + "）" : "")
+      : "";
+    div.innerHTML =
+      '<div class="head">' +
+        (rec.thumb ? '<img alt="">' : '<div class="noThumb">🎬</div>') +
+        '<div class="info"><div class="t"></div><div class="s promptLine"></div><div class="s metaLine"></div></div>' +
+        '<span aria-hidden="true">▶</span>' +
+      '</div>' +
+      '<div class="player"><video controls playsinline loop></video></div>' +
+      '<div class="actions">' +
+        '<button class="btn-small playBtn">▶ 再生</button>' +
+        '<button class="btn-small dlBtn">⬇ ダウンロード</button>' +
+        '<button class="btn-small restoreBtn">設定を復元</button>' +
+        '<button class="btn-small delBtn">削除</button>' +
+      '</div>';
+    if (rec.thumb) div.querySelector("img").src = rec.thumb;
+    div.querySelector(".t").textContent = new Date(rec.date).toLocaleString("ja-JP");
+    div.querySelector(".promptLine").textContent = rec.promptJa || rec.promptEn || rec.prompt || "（プロンプトなし）";
+    div.querySelector(".metaLine").textContent =
+      (rec.width && rec.height ? rec.width + "×" + rec.height : (rec.resPreset ? rec.resPreset : "—")) +
+      " ／ " + (rec.seconds || "—") + "秒 ／ seed:" + (rec.seed === null || rec.seed === undefined ? "—" : rec.seed) +
+      " ／ " + loraSummary(rec) + " ／ " + fmtBytes(rec.size || (rec.blob ? rec.blob.size : 0)) + cost;
+
+    const player = div.querySelector(".player");
+    const video = div.querySelector("video");
+    const playBtn = div.querySelector(".playBtn");
+    function togglePlay(){
+      if (player.classList.contains("open")){
+        video.pause(); video.removeAttribute("src"); video.load();
+        player.classList.remove("open"); playBtn.textContent = "▶ 再生";
+        revokeVideoUrl(rec.id);
+        return;
+      }
+      if (!rec.blob){ alert("動画データが見つかりません"); return; }
+      const url = URL.createObjectURL(rec.blob);
+      activeVideoUrls.set(rec.id, url);
+      video.src = url;
+      player.classList.add("open"); playBtn.textContent = "■ 閉じる";
+      video.play().catch(() => {});
+    }
+    div.querySelector(".head").addEventListener("click", togglePlay);
+    playBtn.addEventListener("click", togglePlay);
+    div.querySelector(".dlBtn").addEventListener("click", () => {
+      if (!rec.blob){ alert("動画データが見つかりません"); return; }
+      const url = URL.createObjectURL(rec.blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = videoFileName(rec);
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    });
+    const restoreBtn = div.querySelector(".restoreBtn");
+    if (rec.settings) restoreBtn.addEventListener("click", () => applySettings(rec.settings));
+    else restoreBtn.disabled = true;
+    div.querySelector(".delBtn").addEventListener("click", async () => {
+      if (!confirm("この動画を履歴から削除しますか？（元に戻せません）")) return;
+      revokeVideoUrl(rec.id);
+      try{ await idbDelete(rec.id); }catch(e){ alert("削除に失敗しました: " + (e && e.message ? e.message : e)); }
+      renderVideoHistory();
+    });
+    wrap.appendChild(div);
+  });
+  renderHistory(); // 旧形式（設定のみ）履歴も併せて表示
+}
+
+// ---------- 旧形式の履歴（設定のみ・localStorage） ----------
 function addHistory(settings, thumb){
   if (!settings) return;
   const hist = LS.get("history", []);
@@ -789,8 +1024,9 @@ function addHistory(settings, thumb){
 }
 function renderHistory(){
   const hist = LS.get("history", []);
-  const wrap = $("historyList"); wrap.innerHTML = "";
-  if (!hist.length){ wrap.innerHTML = '<p class="note">履歴はまだありません</p>'; return; }
+  const wrap = $("historyList");
+  $("legacyHistoryWrap").style.display = hist.length ? "block" : "none";
+  wrap.innerHTML = "";
   hist.forEach((h, i) => {
     const div = document.createElement("div"); div.className = "listItem";
     div.innerHTML = (h.thumb ? '<img alt="">' : '') +
@@ -809,8 +1045,14 @@ function renderHistory(){
     wrap.appendChild(div);
   });
 }
-$("historyClear").addEventListener("click", () => {
-  if (confirm("履歴を全部消しますか？")){ LS.set("history", []); renderHistory(); }
+$("historyClear").addEventListener("click", async () => {
+  if (!confirm("保存した動画を全部消しますか？（この端末内の動画履歴と旧形式の設定履歴が消え、元に戻せません）")) return;
+  [...activeVideoUrls.keys()].forEach(revokeVideoUrl);
+  try{ await idbClear(); }
+  catch(e){ alert("動画履歴の削除に失敗しました: " + (e && e.message ? e.message : e)); }
+  LS.set("history", []);
+  $("videoHistoryStatus").textContent = "";
+  renderVideoHistory();
 });
 
 // ---------- 初期化 ----------
@@ -821,7 +1063,7 @@ updateResInfo();
 updateFinalPreview();
 updateTranslateBtn();
 renderSlots();
-renderHistory();
+renderVideoHistory();
 initFx();
 fetchBalance();
 </script>
