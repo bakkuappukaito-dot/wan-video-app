@@ -258,11 +258,13 @@ input[type=file]{display:none}
         <option value="1">1件ずつ</option>
         <option value="2" selected>2件まで</option>
         <option value="3">3件まで</option>
+        <option value="4">4件まで</option>
+        <option value="5">5件まで</option>
       </select>
     </div>
     <button id="queueClearDone" style="flex:0 0 auto;align-self:flex-end">完了・失敗を消す</button>
   </div>
-  <p class="note">現在のエンドポイントはワーカー最大1台のため、複数送信してもサーバー側では順番待ちになります。同時送信数を増やすと待ち時間の無駄は減りますが、将来ワーカーを増やした場合は並行生成で課金も並行して進みます。自動キャンセルはキュー待ちではなく、生成開始（IN_PROGRESS）から数えます。</p>
+  <p class="note">エンドポイントはワーカー最大5台です。同時送信数を増やすと並行生成で速くなりますが、課金も並行して進みます。自動キャンセルはキュー待ちではなく、生成開始（IN_PROGRESS）から数えます。</p>
   <p class="note" id="queueSummary">キューは空です。</p>
   <div id="queueList"></div>
 </section>
