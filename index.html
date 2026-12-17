@@ -291,8 +291,10 @@ input[type=file]{display:none}
 <section id="sfxPanel">
   <h2>🔊 効果音をつける</h2>
   <p class="note" id="sfxTargetInfo"></p>
-  <label>効果音ファイル（mp3 / wav / m4a）</label>
-  <input type="file" id="sfxFile" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg">
+  <label>効果音ファイル（mp3 / wav / m4a など）</label>
+  <label class="uploadBtn" for="sfxFile" id="sfxFileLabel">🔊 効果音ファイルを選ぶ</label>
+  <input type="file" id="sfxFile">
+  <p class="note" id="sfxFileInfo"></p>
   <label>音量 <span id="sfxVolVal">80%</span></label>
   <input type="range" id="sfxVolume" min="0" max="150" value="80">
   <label>開始タイミング（動画開始から何秒後）</label>
@@ -316,7 +318,7 @@ input[type=file]{display:none}
   <p class="note">本人の同意を得た声のみ使用してください。参照音声と生成した声はこの端末内（IndexedDB）にだけ保存されます。生成時のみ参照音声がRunPodへ送信されます。</p>
   <label>参照音声（3〜10秒推奨・はっきりした単独の声）</label>
   <label class="uploadBtn" for="voiceRefInput" id="voiceRefLabel">🎙 参照音声を選ぶ（mp3 / wav / m4a）</label>
-  <input type="file" id="voiceRefInput" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg">
+  <input type="file" id="voiceRefInput">
   <div id="voiceRefWrap" style="display:none">
     <p class="note" id="voiceRefInfo"></p>
     <audio id="voiceRefPlayer" controls></audio>
@@ -1753,7 +1755,12 @@ async function mergeAudioToVideo(opts){
   try{
     status(kindLabel + "を読み込み中…");
     actx = new (window.AudioContext || window.webkitAudioContext)();
-    const audioBuf = await actx.decodeAudioData(await opts.audioBlob.arrayBuffer());
+    let audioBuf;
+    try{
+      audioBuf = await actx.decodeAudioData(await opts.audioBlob.arrayBuffer());
+    }catch(e){
+      throw new Error("音声ファイルを読み込めませんでした。mp3 / wav / m4a 形式のファイルを選んでください（" + (opts.audioName || "不明なファイル") + "）");
+    }
 
     const video = document.createElement("video");
     video.muted = true; video.playsInline = true; video.preload = "auto";
@@ -1872,6 +1879,11 @@ function mergeSfx(){
   });
 }
 $("sfxMergeBtn").addEventListener("click", mergeSfx);
+$("sfxFile").addEventListener("change", e => {
+  const f = e.target.files[0];
+  $("sfxFileInfo").textContent = f ? ("選択中: " + f.name + "（" + Math.round(f.size/1024) + "KB）") : "";
+  $("sfxFileLabel").textContent = f ? "🔊 別の効果音ファイルを選ぶ" : "🔊 効果音ファイルを選ぶ";
+});
 
 // ---------- 声クローン ----------
 // 同じRunPodエンドポイントへ mode:"tts_clone" で送信する。動画ジョブとは独立に
