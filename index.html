@@ -84,6 +84,17 @@ input[type=file]{display:none}
 #voiceSection input[type=range]{width:100%}
 #voiceStatusBox{display:none;margin-top:10px}
 #voiceMergeBox{margin-top:14px;padding-top:12px;border-top:1px solid var(--border)}
+#voiceTrainSection audio{width:100%;margin:6px 0}
+#trainStatusBox{display:none;margin-top:10px}
+.trainClip{border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:10px;background:var(--card2)}
+.trainClip .head{display:flex;align-items:center;gap:10px}
+.trainClip .head .t{flex:1;font-weight:600}
+.trainClip .uploadBtn{padding:16px 10px}
+.trainedItem{display:flex;gap:10px;align-items:center;border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:8px;background:var(--card2)}
+.trainedItem .info{flex:1;min-width:0}
+.trainedItem .t{font-weight:600;font-size:14px;word-break:break-all}
+.trainedItem .s{font-size:12px;color:var(--muted)}
+.trainedItem.selected{border-color:var(--accent)}
 .listItem{display:flex;gap:10px;align-items:center;border:1px solid var(--border);border-radius:10px;padding:8px;margin-bottom:8px;background:var(--card2)}
 .listItem img{width:44px;height:44px;object-fit:cover;border-radius:8px;background:#000}
 .listItem .info{flex:1;min-width:0}
@@ -330,7 +341,17 @@ input[type=file]{display:none}
 
 <section id="voiceSection">
   <h2>🎙 声クローン</h2>
-  <p class="note">本人の同意を得た声のみ使用してください。参照音声と生成した声はこの端末内（IndexedDB）にだけ保存されます。生成時のみ参照音声がRunPodへ送信されます。</p>
+  <p class="note">本人の同意を得た声のみ使用してください。参照音声・生成した声・学習済み重みはこの端末内（IndexedDB）にだけ保存されます。生成時のみ参照音声（学習済み声モードでは重みも）がRunPodへ送信されます。</p>
+  <label>生成モード</label>
+  <div class="seg">
+    <button id="voiceModeZeroBtn" class="on">ゼロショット</button>
+    <button id="voiceModeTrainedBtn">学習済み声</button>
+  </div>
+  <div id="trainedVoiceWrap" style="display:none">
+    <label>学習済み声（下の「声の学習」で作ったもの）</label>
+    <select id="trainedVoiceSelect"><option value="">学習済み声がありません</option></select>
+    <p class="note" id="trainedVoiceInfo"></p>
+  </div>
   <label>参照音声（3〜10秒推奨・はっきりした単独の声）</label>
   <label class="uploadBtn" for="voiceRefInput" id="voiceRefLabel">🎙 参照音声を選ぶ（mp3 / wav / m4a）</label>
   <input type="file" id="voiceRefInput">
@@ -377,6 +398,35 @@ input[type=file]{display:none}
       <video id="voiceMergeResultVideo" controls playsinline loop style="width:100%;border-radius:12px;background:#000"></video>
       <a id="voiceMergeDownload" download="wan-video-voice.mp4"><button style="width:100%;margin-top:8px">⬇ 声付き動画をダウンロード</button></a>
     </div>
+  </div>
+</section>
+
+<section id="voiceTrainSection">
+  <h2>🎓 声の学習</h2>
+  <p class="note">本人の同意を得た声のみ使用してください。サンプル音声を複数追加して学習すると、ゼロショットより安定した声を作れます。合計1〜10分が目安です。静かな環境で、単独の声だけがはっきり録れた音声を使い、書き起こしは実際に喋っている内容を正確に入力してください（聞こえた通りに）。学習済み重みはこの端末内（IndexedDB）にだけ保存され、学習済み声で生成するたびにRunPodへ送信されます。</p>
+  <div id="trainSampleList"></div>
+  <button id="trainAddSampleBtn" style="width:100%">＋ サンプルを追加</button>
+  <p class="note" id="trainTotalInfo"></p>
+  <label>学習済み声の名前（空欄なら完了時に確認し、未入力なら日時で自動命名）</label>
+  <input type="text" id="trainNameInput" placeholder="例：自分の声">
+  <label>エポック数（多いほど学習時間が長くなり、過学習の恐れもあります）</label>
+  <input type="number" id="trainEpochs" min="1" max="50" step="1" value="8">
+  <button class="btn-primary" id="trainStartBtn" style="margin-top:10px">🎓 学習を開始する</button>
+  <p class="note" style="text-align:center;margin:8px 0 0">学習は数十分かかることがあります。開始後は画面を閉じたり他のアプリに切り替えても大丈夫です（RunPod側で進みます）。戻ってくれば続きから確認できます。2時間で自動キャンセルします。</p>
+  <div id="trainStatusBox">
+    <p id="trainStatusText" style="margin:12px 0 0;font-weight:700"></p>
+    <div class="progress"><div id="trainProgressBar"></div></div>
+    <div class="stats">
+      <div><div class="v" id="trainElapsedVal">0:00</div><div class="k">経過</div></div>
+      <div><div class="v" id="trainRemainVal">—</div><div class="k">自動停止まで</div></div>
+    </div>
+    <button class="btn-danger" id="trainCancelBtn" style="width:100%;margin-top:10px">■ キャンセル</button>
+  </div>
+  <p class="note" id="trainStatus"></p>
+  <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+    <h2>🎓 学習済み声の一覧</h2>
+    <div id="trainedVoiceList"></div>
+    <p class="note" id="trainedVoiceListInfo">読み込み中…</p>
   </div>
 </section>
 
@@ -876,7 +926,7 @@ function resumeActiveJob(){
   renderQueue(); updateQueueStatusBox(); processQueue(); pollQueueJobs();
 }
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible"){ resumeActiveJob(); resumeActiveVoiceJob(); resumeActiveSfxJob(); }
+  if (document.visibilityState === "visible"){ resumeActiveJob(); resumeActiveVoiceJob(); resumeActiveSfxJob(); resumeActiveTrainJob(); }
 });
 
 function queueSummaryText(item){
@@ -1050,7 +1100,7 @@ function updateQueueStatusBox(){
   if (!active.length && !waiting.length){
     box.style.display = "none";
     clearInterval(queueTickTimer); queueTickTimer = null;
-    if (!voiceJob && !sfxJob) releaseWakeLock();
+    if (!voiceJob && !sfxJob && !trainJob) releaseWakeLock();
     return;
   }
   box.style.display = "block";
@@ -1405,7 +1455,7 @@ $("slotSave").addEventListener("click", () => {
 
 // ---------- 動画履歴（IndexedDB） ----------
 // mp4本体はlocalStorageに入らないためIndexedDBに保存する。動画はこの端末内のみ。
-const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "inputImage", IDB_VOICE_STORE = "voice", IDB_QUEUE_STORE = "queue";
+const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "inputImage", IDB_VOICE_STORE = "voice", IDB_QUEUE_STORE = "queue", IDB_TRAINED_STORE = "trainedVoices";
 let idbPromise = null;
 const activeVideoUrls = new Map();
 let lastResultBlob = null;
@@ -1431,12 +1481,23 @@ let voicePollInFlight = false, voiceDeadlineCheckDone = true;
 const VOICE_AUTO_CANCEL_MIN = 5;
 let voiceTargetOverride = null; // {blob, rec} ボタンから選んだ対象（履歴IDが無い場合）
 let voiceHistoryRecords = [];   // 対象選択肢用に履歴レコードを保持
+// 声の学習用（動画・声・効果音ジョブとは独立。復帰用にlocalStorage activeTrainJobを使う。
+// 学習済み重みはIndexedDBの trainedVoices ストアに、メタ情報と重み本体を分けて保存する）
+let voiceMode = LS.get("voiceMode", "zero") === "trained" ? "trained" : "zero"; // "zero" | "trained"
+let selectedTrainedVoiceId = LS.get("selectedTrainedVoiceId", "") || "";
+let trainedVoices = [];        // 学習済み声のメタ情報のみ（重みBlobは生成時に読み込む）
+let trainSamples = [];         // {id, blob, name, duration, text, url} 学習サンプル（メモリ内のみ）
+let trainSampleSeq = 0;
+let trainJob = null, trainJobEndpoint = null, trainPollTimer = null, trainTickTimer = null, trainJobStart = 0;
+let trainPollInFlight = false, trainDeadlineCheckDone = true;
+let trainSubmitting = false, trainCancelRequested = false;
+const TRAIN_AUTO_CANCEL_MIN = 120; // 学習は数十分かかるため声生成（5分）より長く取る
 
 function idbOpen(){
   if (!window.indexedDB) return Promise.reject(new Error("IndexedDBが使えません"));
   if (idbPromise) return idbPromise;
   idbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 4); // v4: queueストア追加（既存ストアは保持）
+    const req = indexedDB.open(IDB_NAME, 5); // v5: trainedVoicesストア追加（既存ストアは保持）
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)){
@@ -1451,6 +1512,9 @@ function idbOpen(){
       }
       if (!db.objectStoreNames.contains(IDB_QUEUE_STORE)){
         db.createObjectStore(IDB_QUEUE_STORE, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(IDB_TRAINED_STORE)){
+        db.createObjectStore(IDB_TRAINED_STORE, { keyPath: "id" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -2094,7 +2158,7 @@ function endSfxJobUI(){
   endSfxPolling();
   clearActiveSfxJob();
   sfxSubmitting = false; sfxCancelRequested = false;
-  if (!queueHasActive() && !voiceJob) releaseWakeLock();
+  if (!queueHasActive() && !voiceJob && !trainJob) releaseWakeLock();
   $("sfxGenerateBtn").disabled = false;
 }
 async function cancelSfxJob(auto){
@@ -2398,7 +2462,7 @@ $("sfxRetryMergeBtn").addEventListener("click", async () => {
     }
   }finally{
     $("sfxGenerateBtn").disabled = false;
-    if (!queueHasActive() && !voiceJob && !sfxJob) releaseWakeLock();
+    if (!queueHasActive() && !voiceJob && !sfxJob && !trainJob) releaseWakeLock();
   }
 });
 async function restoreSfxPendingAudio(){
@@ -2506,6 +2570,7 @@ function setVoiceResult(blob, meta){
     new Date(voiceResult.date || Date.now()).toISOString().replace(/[:.]/g, "-") + ".wav";
   $("voiceResultWrap").style.display = "block";
   $("voiceResultInfo").textContent =
+    (voiceResult.voiceName ? "🎓 " + voiceResult.voiceName + " ／ " : "") +
     (voiceResult.text ? "「" + voiceResult.text + "」 ／ " : "") +
     fmtBytes(blob.size) +
     (voiceResult.sampleRate ? " ／ " + voiceResult.sampleRate + "Hz" : "") +
@@ -2519,7 +2584,7 @@ async function restoreVoice(){
   try{
     const res = await idbTx("readonly", store => store.get("result"), IDB_VOICE_STORE);
     if (res && res.blob && !voiceResult)
-      setVoiceResult(res.blob, { sampleRate: res.sampleRate, text: res.text, date: res.date });
+      setVoiceResult(res.blob, { sampleRate: res.sampleRate, text: res.text, date: res.date, voiceName: res.voiceName || null });
   }catch(e){}
 }
 // 文字起こし・セリフはlocalStorageに保持
@@ -2617,7 +2682,11 @@ function saveActiveVoiceJob(text, refText){
     endpoint: $("endpointId").value.trim(),
     startTime: voiceJobStart,
     autoCancelMinutes: VOICE_AUTO_CANCEL_MIN,
-    text: text || "", refText: refText || ""
+    text: text || "", refText: refText || "",
+    voiceMode: voiceMode,
+    trainedVoiceId: voiceMode === "trained" ? selectedTrainedVoiceId : "",
+    trainedVoiceName: voiceMode === "trained"
+      ? ((trainedVoices.find(v => v.id === selectedTrainedVoiceId) || {}).name || "") : ""
   });
 }
 function clearActiveVoiceJob(){ LS.set("activeVoiceJob", null); }
@@ -2638,7 +2707,7 @@ function startVoiceTimers(){
 function endVoiceJobUI(){
   voiceJob = null;
   clearActiveVoiceJob();
-  if (!queueHasActive() && !sfxJob) releaseWakeLock();
+  if (!queueHasActive() && !sfxJob && !trainJob) releaseWakeLock();
   clearTimeout(voicePollTimer); clearInterval(voiceTickTimer);
   $("voiceGenerateBtn").disabled = false;
   $("voiceStatusBox").style.display = "none";
@@ -2663,6 +2732,12 @@ async function startVoiceGeneration(){
   const text = $("voiceText").value.trim();
   if (!refText){ alert("参照音声の文字起こしを入力してください"); return; }
   if (!text){ alert("喋らせたいセリフを入力してください"); return; }
+  const useTrained = voiceMode === "trained";
+  const trainedMeta = useTrained ? trainedVoices.find(v => v.id === selectedTrainedVoiceId) : null;
+  if (useTrained && !trainedMeta){
+    alert("学習済み声を選んでください（下の「声の学習」で学習するか、ゼロショットに切り替えてください）");
+    return;
+  }
   $("voiceStatus").textContent = "";
   $("voiceGenerateBtn").disabled = true;
   $("voiceStatusBox").style.display = "block";
@@ -2676,6 +2751,20 @@ async function startVoiceGeneration(){
       ref_text: refText,
       language: "ja"
     };
+    if (useTrained){
+      // 学習済みでも参照音声＋文字起こしは必要。重みは生成のたびに丸ごと送信する
+      // （base64で約1.33倍に膨らむ）ため、送信サイズを明示する。
+      const uploadBytes = Math.ceil(((trainedMeta.size || 0) + voiceRef.blob.size) * 4 / 3);
+      $("voiceStatusText").textContent =
+        "学習済み重みを読み込み中…（送信サイズ約 " + fmtBytes(uploadBytes) + "）";
+      const w = await loadTrainedWeights(trainedMeta.id);
+      if (!w || !w.gptBlob || !w.sovitsBlob)
+        throw new Error("学習済み重みが見つかりません。一覧から削除して学習し直してください");
+      input.gpt_weights_base64 = await blobToBase64(w.gptBlob);
+      input.sovits_weights_base64 = await blobToBase64(w.sovitsBlob);
+      $("voiceStatusText").textContent =
+        "ジョブを送信中…（重み込み約 " + fmtBytes(uploadBytes) + " をアップロードしています）";
+    }
     const res = await fetch(jobUrl("/run"), { method:"POST", headers: rpHeaders(), body: JSON.stringify({ input }) });
     const data = await res.json();
     if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0, 500));
@@ -2734,6 +2823,7 @@ async function finishVoiceJob(data){
   const meta = {
     sampleRate: out.sample_rate || null,
     text: saved ? saved.text : $("voiceText").value.trim(),
+    voiceName: saved && saved.trainedVoiceName ? saved.trainedVoiceName : null,
     date: new Date().toISOString()
   };
   setVoiceResult(blob, meta);
@@ -2774,6 +2864,531 @@ function resumeActiveVoiceJob(){
   startVoiceTimers();
   pollVoiceStatus();
 }
+
+
+// ---------- 声の学習 ----------
+// 同じRunPodエンドポイントへ mode:"tts_train" で送信する。学習は数十分かかる
+// ことがあるため自動キャンセルは2時間とし、復帰用ジョブ情報（名前・サンプル
+// 合計時間・エポック数を含む）はlocalStorageの activeTrainJob に保存する。
+// サンプル音声そのものは保存しない（送信後はジョブIDだけで復帰できる）。
+// 学習済み重みはIndexedDBの trainedVoices ストアに、メタ情報（id）と
+// 重み本体（id + "#weights"）を分けて保存し、一覧表示で重みを読み込まない。
+function fmtDurationJa(sec){
+  if (!isFinite(sec) || sec === null || sec === undefined) return "長さ不明";
+  sec = Math.round(sec);
+  if (sec < 60) return sec + "秒";
+  return Math.floor(sec / 60) + "分" + (sec % 60 ? (sec % 60) + "秒" : "");
+}
+function trainSampleTotals(){
+  let duration = 0, bytes = 0, count = 0, unknown = 0;
+  trainSamples.forEach(c => {
+    if (!c.blob) return;
+    count++; bytes += c.blob.size;
+    if (isFinite(c.duration) && c.duration) duration += c.duration; else unknown++;
+  });
+  return { duration: duration, bytes: bytes, count: count, unknown: unknown };
+}
+function updateTrainTotalInfo(){
+  const t = trainSampleTotals();
+  let text = "サンプル " + t.count + "件 ／ 合計 " +
+    (t.count ? "約" + fmtDurationJa(t.duration) : "0秒") +
+    "（目安1〜10分）／ ファイル合計 " + fmtBytes(t.bytes) +
+    "（送信時はbase64で約" + fmtBytes(Math.ceil(t.bytes * 4 / 3)) + "）";
+  if (t.count && t.duration < 60) text += " ⚠ 合計が1分未満です。もう少し追加すると安定します";
+  if (t.duration > 600) text += " ⚠ 合計が10分を超えています。学習時間が長くなります";
+  if (t.unknown) text += " ⚠ 長さを取得できないサンプルが" + t.unknown + "件あります";
+  $("trainTotalInfo").textContent = text;
+}
+function renderTrainSamples(){
+  const wrap = $("trainSampleList");
+  wrap.innerHTML = "";
+  trainSamples.forEach((clip, idx) => {
+    const div = document.createElement("div");
+    div.className = "trainClip";
+    const head = document.createElement("div"); head.className = "head";
+    const title = document.createElement("span"); title.className = "t";
+    title.textContent = "サンプル " + (idx + 1);
+    const removeBtn = document.createElement("button");
+    removeBtn.className = "btn-small btn-danger"; removeBtn.textContent = "削除";
+    removeBtn.addEventListener("click", () => {
+      if (clip.url) URL.revokeObjectURL(clip.url);
+      trainSamples = trainSamples.filter(c => c.id !== clip.id);
+      if (!trainSamples.length) addTrainSample(false);
+      renderTrainSamples();
+    });
+    head.appendChild(title); head.appendChild(removeBtn);
+    div.appendChild(head);
+
+    const fileId = "trainSampleFile_" + clip.id;
+    const label = document.createElement("label");
+    label.className = "uploadBtn"; label.htmlFor = fileId;
+    label.textContent = clip.blob ? "🎙 音声を変更する" : "🎙 音声ファイルを選ぶ（mp3 / wav / m4a）";
+    div.appendChild(label);
+    const input = document.createElement("input");
+    input.type = "file"; input.id = fileId; // Androidで選べなくならないようacceptは付けない
+    input.addEventListener("change", async e => {
+      const file = e.target.files[0]; if (!file) return;
+      clip.blob = file; clip.name = file.name;
+      clip.duration = await audioDuration(file);
+      if (clip.url) URL.revokeObjectURL(clip.url);
+      clip.url = URL.createObjectURL(file);
+      renderTrainSamples();
+    });
+    div.appendChild(input);
+
+    if (clip.blob){
+      const info = document.createElement("p"); info.className = "note";
+      info.textContent = clip.name + "（" + fmtBytes(clip.blob.size) + " ／ " +
+        fmtDurationJa(clip.duration) + "）";
+      div.appendChild(info);
+      const player = document.createElement("audio");
+      player.controls = true;
+      if (!clip.url) clip.url = URL.createObjectURL(clip.blob);
+      player.src = clip.url;
+      div.appendChild(player);
+    }
+
+    const textLabel = document.createElement("label");
+    textLabel.textContent = "この音声の書き起こし（実際に喋っている内容を正確に）";
+    div.appendChild(textLabel);
+    const textarea = document.createElement("textarea");
+    textarea.placeholder = "例：こんにちは、今日はいい天気ですね。";
+    textarea.value = clip.text || "";
+    textarea.addEventListener("input", () => { clip.text = textarea.value; });
+    div.appendChild(textarea);
+
+    wrap.appendChild(div);
+  });
+  updateTrainTotalInfo();
+}
+function addTrainSample(render){
+  trainSamples.push({ id: ++trainSampleSeq, blob: null, name: "", duration: null, text: "", url: null });
+  if (render !== false) renderTrainSamples();
+}
+$("trainAddSampleBtn").addEventListener("click", () => addTrainSample(true));
+addTrainSample(false);
+renderTrainSamples();
+
+// --- 生成モード（ゼロショット／学習済み声） ---
+function setVoiceMode(mode){
+  voiceMode = mode === "trained" ? "trained" : "zero";
+  LS.set("voiceMode", voiceMode);
+  $("voiceModeZeroBtn").classList.toggle("on", voiceMode === "zero");
+  $("voiceModeTrainedBtn").classList.toggle("on", voiceMode === "trained");
+  $("trainedVoiceWrap").style.display = voiceMode === "trained" ? "block" : "none";
+  updateTrainedVoiceInfo();
+}
+function updateTrainedVoiceInfo(){
+  const el = $("trainedVoiceInfo");
+  const meta = trainedVoices.find(v => v.id === selectedTrainedVoiceId);
+  if (!trainedVoices.length){
+    el.textContent = "学習済み声がまだありません。下の「声の学習」で学習してください。";
+  }else if (!meta){
+    el.textContent = "学習済み声を選んでください。";
+  }else{
+    el.textContent = "🎓 " + meta.name + "（重み " + fmtBytes(meta.size) + "）" +
+      "／ 学習済みでも参照音声と文字起こしは必要です。" +
+      "⚠ 生成のたびに重みを丸ごと送信します（base64で約" +
+      fmtBytes(Math.ceil((meta.size || 0) * 4 / 3)) +
+      "）。モバイル回線では時間と通信量に注意してください。";
+  }
+}
+$("voiceModeZeroBtn").addEventListener("click", () => setVoiceMode("zero"));
+$("voiceModeTrainedBtn").addEventListener("click", () => setVoiceMode("trained"));
+$("trainedVoiceSelect").addEventListener("change", e => {
+  selectedTrainedVoiceId = e.target.value;
+  LS.set("selectedTrainedVoiceId", selectedTrainedVoiceId);
+  renderTrainedVoices();
+});
+setVoiceMode(voiceMode);
+
+// --- 学習済み声の一覧・選択・削除 ---
+function renderTrainedVoices(){
+  if (!trainedVoices.some(v => v.id === selectedTrainedVoiceId))
+    selectedTrainedVoiceId = trainedVoices.length ? trainedVoices[0].id : "";
+  LS.set("selectedTrainedVoiceId", selectedTrainedVoiceId);
+
+  const sel = $("trainedVoiceSelect");
+  sel.innerHTML = "";
+  if (!trainedVoices.length){
+    const o = document.createElement("option");
+    o.value = ""; o.textContent = "学習済み声がありません";
+    sel.appendChild(o);
+  }
+  trainedVoices.forEach(v => {
+    const o = document.createElement("option");
+    o.value = v.id;
+    o.textContent = v.name + "（" + new Date(v.createdAt).toLocaleDateString("ja-JP") +
+      " ／ " + fmtBytes(v.size) + "）";
+    sel.appendChild(o);
+  });
+  sel.value = selectedTrainedVoiceId;
+  updateTrainedVoiceInfo();
+
+  const wrap = $("trainedVoiceList");
+  wrap.innerHTML = "";
+  trainedVoices.forEach(v => {
+    const div = document.createElement("div");
+    div.className = "trainedItem" + (v.id === selectedTrainedVoiceId ? " selected" : "");
+    const info = document.createElement("div"); info.className = "info";
+    const t = document.createElement("div"); t.className = "t"; t.textContent = "🎓 " + v.name;
+    const sub = document.createElement("div"); sub.className = "s";
+    sub.textContent = new Date(v.createdAt).toLocaleString("ja-JP") +
+      " ／ サンプル合計 約" + fmtDurationJa(v.sampleDuration) +
+      (v.sampleCount ? "（" + v.sampleCount + "件）" : "") +
+      (v.epochs ? " ／ " + v.epochs + "エポック" : "") +
+      " ／ 重み " + fmtBytes(v.size) +
+      "（GPT " + fmtBytes(v.gptSize) + " ＋ SoVITS " + fmtBytes(v.sovitsSize) + "）";
+    info.appendChild(t); info.appendChild(sub);
+    div.appendChild(info);
+
+    const selectBtn = document.createElement("button");
+    selectBtn.className = "btn-small";
+    const isCurrent = v.id === selectedTrainedVoiceId && voiceMode === "trained";
+    selectBtn.textContent = isCurrent ? "選択中" : "選択";
+    selectBtn.disabled = isCurrent;
+    selectBtn.addEventListener("click", () => {
+      selectedTrainedVoiceId = v.id;
+      LS.set("selectedTrainedVoiceId", selectedTrainedVoiceId);
+      setVoiceMode("trained");
+      renderTrainedVoices();
+      $("voiceSection").scrollIntoView({ behavior: "smooth" });
+    });
+    div.appendChild(selectBtn);
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.className = "btn-small btn-danger"; deleteBtn.textContent = "削除";
+    deleteBtn.addEventListener("click", async () => {
+      if (!confirm("学習済み声「" + v.name + "」（重み " + fmtBytes(v.size) +
+        "）を削除しますか？元に戻せません。")) return;
+      try{
+        await idbTx("readwrite", store => {
+          store.delete(v.id);
+          store.delete(v.id + "#weights");
+        }, IDB_TRAINED_STORE);
+      }catch(e){
+        alert("削除に失敗しました: " + (e && e.message ? e.message : e));
+        return;
+      }
+      trainedVoices = trainedVoices.filter(x => x.id !== v.id);
+      if (selectedTrainedVoiceId === v.id) selectedTrainedVoiceId = "";
+      renderTrainedVoices();
+      $("trainStatus").textContent = "学習済み声「" + v.name + "」を削除しました。";
+    });
+    div.appendChild(deleteBtn);
+    wrap.appendChild(div);
+  });
+
+  const total = trainedVoices.reduce((a, v) => a + (v.size || 0), 0);
+  $("trainedVoiceListInfo").textContent = trainedVoices.length
+    ? "保存済み: " + trainedVoices.length + "件 ／ 重み合計 " + fmtBytes(total) +
+      "（この端末内のみ。ブラウザのサイトデータを消すと消えます）"
+    : "学習済み声はまだありません。上のサンプルから学習してください。";
+}
+async function loadTrainedVoices(){
+  let loadError = false;
+  try{
+    // メタ情報だけを読む（重み本体のBlobを一覧表示で読み込まない）
+    const keys = await idbTx("readonly", store => store.getAllKeys(), IDB_TRAINED_STORE);
+    const metaKeys = (keys || []).filter(k => typeof k === "string" && !k.endsWith("#weights"));
+    const metas = await Promise.all(metaKeys.map(k =>
+      idbTx("readonly", store => store.get(k), IDB_TRAINED_STORE).catch(() => null)));
+    trainedVoices = metas.filter(m => m && m.id && m.name)
+      .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  }catch(e){
+    trainedVoices = [];
+    loadError = true;
+  }
+  renderTrainedVoices();
+  if (loadError)
+    $("trainedVoiceListInfo").textContent =
+      "⚠ 学習済み声を読み込めませんでした（IndexedDBが使えない可能性があります）。";
+}
+function loadTrainedWeights(id){
+  return idbTx("readonly", store => store.get(id + "#weights"), IDB_TRAINED_STORE);
+}
+function base64ToBlob(b64){
+  let s = String(b64 || "").replace(/\s/g, "");
+  const comma = s.indexOf(",");
+  if (s.startsWith("data:") && comma >= 0) s = s.slice(comma + 1);
+  const parts = [], CHUNK = 1 << 18; // 4の倍数にしてatobの境界を壊さない
+  for (let i = 0; i < s.length; i += CHUNK){
+    const bin = atob(s.slice(i, i + CHUNK));
+    const bytes = new Uint8Array(bin.length);
+    for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+    parts.push(bytes);
+  }
+  return new Blob(parts, { type: "application/octet-stream" });
+}
+function pickTrainWeights(out){
+  const candidates = [out, out && out.output, out && out.weights, out && out.result]
+    .filter(x => x && typeof x === "object");
+  const gptKeys = ["gpt_weights_base64", "gpt_weights", "gpt_ckpt_base64", "gpt"];
+  const sovitsKeys = ["sovits_weights_base64", "sovits_weights", "sovits_ckpt_base64", "sovits"];
+  let gpt = null, sovits = null;
+  candidates.forEach(c => {
+    if (!gpt) gptKeys.forEach(k => { if (!gpt && typeof c[k] === "string" && c[k]) gpt = c[k]; });
+    if (!sovits) sovitsKeys.forEach(k => { if (!sovits && typeof c[k] === "string" && c[k]) sovits = c[k]; });
+  });
+  return gpt && sovits ? { gpt: gpt, sovits: sovits } : null;
+}
+
+// --- 学習ジョブ（送信・ポーリング・復帰） ---
+function trainJobUrl(path){
+  return "https://api.runpod.ai/v2/" +
+    encodeURIComponent(trainJobEndpoint || $("endpointId").value.trim()) + path;
+}
+function saveActiveTrainJob(meta){
+  if (!trainJob) return;
+  LS.set("activeTrainJob", Object.assign({
+    jobId: trainJob,
+    endpoint: trainJobEndpoint || $("endpointId").value.trim(),
+    startTime: trainJobStart,
+    autoCancelMinutes: TRAIN_AUTO_CANCEL_MIN
+  }, meta || {}));
+}
+function clearActiveTrainJob(){ LS.set("activeTrainJob", null); }
+function startTrainTimers(){
+  clearInterval(trainTickTimer);
+  trainTickTimer = setInterval(() => {
+    const elapsed = (Date.now() - trainJobStart) / 1000;
+    const limit = TRAIN_AUTO_CANCEL_MIN * 60;
+    $("trainElapsedVal").textContent = fmtTime(elapsed);
+    $("trainRemainVal").textContent = fmtTime(limit - elapsed);
+    $("trainProgressBar").style.width = Math.min(95, 5 + elapsed / limit * 90) + "%";
+    if (elapsed >= limit && trainJob && trainDeadlineCheckDone){
+      $("trainStatusText").textContent = "⏰ 自動キャンセル中（2時間に到達）…";
+      cancelTrainJob(true);
+    }
+  }, 1000);
+}
+function endTrainJobUI(clearSaved){
+  trainJob = null;
+  trainSubmitting = false; trainCancelRequested = false;
+  if (clearSaved !== false) clearActiveTrainJob();
+  if (!queueHasActive() && !voiceJob && !sfxJob) releaseWakeLock();
+  clearTimeout(trainPollTimer); clearInterval(trainTickTimer);
+  $("trainStartBtn").disabled = false;
+  $("trainStatusBox").style.display = "none";
+}
+async function cancelTrainJob(auto){
+  if (!trainJob){
+    if (trainSubmitting){ // 送信直後でジョブID未取得: 取得でき次第キャンセルする
+      trainCancelRequested = true;
+      $("trainStatusText").textContent = "キャンセル中…";
+    }
+    return;
+  }
+  const id = trainJob, url = trainJobUrl("/cancel/" + id);
+  endTrainJobUI();
+  try{ await fetch(url, { method: "POST", headers: rpHeaders() }); }catch(e){}
+  $("trainStatus").textContent = auto
+    ? "⏰ 2時間に達したため学習を自動キャンセルしました。課金を止めています。"
+    : "学習をキャンセルしました。";
+  fetchBalance();
+}
+$("trainCancelBtn").addEventListener("click", () => cancelTrainJob(false));
+
+async function startVoiceTraining(){
+  if (trainJob || trainSubmitting){ alert("声を学習中です"); return; }
+  if (!$("apiKey").value.trim()){ alert("RunPod APIキーを設定してください"); $("settingsDetails").open = true; return; }
+  for (let i = 0; i < trainSamples.length; i++){
+    const c = trainSamples[i];
+    if (!c.blob && !c.text.trim()) continue; // 空の追加枠は無視する
+    if (!c.blob){ alert("サンプル " + (i + 1) + " の音声ファイルを選んでください"); return; }
+    if (!c.text.trim()){ alert("サンプル " + (i + 1) + " の書き起こしを入力してください"); return; }
+  }
+  const clips = trainSamples.filter(c => c.blob);
+  if (!clips.length){ alert("学習サンプルを1件以上追加してください"); return; }
+  const epochs = Number($("trainEpochs").value);
+  if (!isFinite(epochs) || Math.trunc(epochs) !== epochs || epochs < 1 || epochs > 50){
+    alert("エポック数は1〜50の整数で入力してください"); return;
+  }
+  const totals = trainSampleTotals();
+  if (totals.duration < 60 && !confirm(
+    "サンプル合計が約" + fmtDurationJa(totals.duration) +
+    "で、目安の1分未満です。声が不安定になる可能性があります。このまま学習しますか？")) return;
+  if (totals.duration > 600 && !confirm(
+    "サンプル合計が約" + fmtDurationJa(totals.duration) +
+    "で、目安の10分を超えています。学習時間が長くなります。このまま学習しますか？")) return;
+  if (totals.unknown && !confirm(
+    "長さを取得できないサンプルが" + totals.unknown +
+    "件あります。壊れたファイルだと学習に失敗します。このまま学習しますか？")) return;
+  if (totals.bytes > 50 * 1024 * 1024 && !confirm(
+    "送信サイズが約" + fmtBytes(Math.ceil(totals.bytes * 4 / 3)) +
+    "と大きめです。モバイル回線では時間と通信量がかかります。このまま学習しますか？")) return;
+  const name = $("trainNameInput").value.trim();
+
+  $("trainStatus").textContent = "";
+  $("trainStartBtn").disabled = true;
+  $("trainStatusBox").style.display = "block";
+  $("trainStatusText").textContent = "サンプルを読み込み中…";
+  $("trainProgressBar").style.width = "5%";
+  $("trainElapsedVal").textContent = "0:00";
+  $("trainRemainVal").textContent = fmtTime(TRAIN_AUTO_CANCEL_MIN * 60);
+  trainSubmitting = true; trainCancelRequested = false;
+  trainJobStart = Date.now();
+  trainDeadlineCheckDone = true;
+  trainJobEndpoint = $("endpointId").value.trim();
+  acquireWakeLock();
+  startTrainTimers();
+  try{
+    const samples = [];
+    for (let i = 0; i < clips.length; i++){
+      if (trainCancelRequested) throw new Error("cancelled");
+      $("trainStatusText").textContent =
+        "サンプルを読み込み中…（" + (i + 1) + " / " + clips.length + "）";
+      samples.push({ audio_base64: await blobToBase64(clips[i].blob), text: clips[i].text.trim() });
+    }
+    if (trainCancelRequested) throw new Error("cancelled");
+    $("trainStatusText").textContent =
+      "ジョブを送信中…（約" + fmtBytes(Math.ceil(totals.bytes * 4 / 3)) + " をアップロードしています）";
+    const input = { mode: "tts_train", samples: samples, epochs: epochs };
+    const res = await fetch(trainJobUrl("/run"),
+      { method: "POST", headers: rpHeaders(), body: JSON.stringify({ input }) });
+    const data = await res.json();
+    if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0, 500));
+    trainJob = data.id;
+    trainSubmitting = false;
+    saveActiveTrainJob({
+      name: name, sampleDuration: totals.duration,
+      sampleCount: clips.length, epochs: epochs
+    });
+    if (trainCancelRequested){ await cancelTrainJob(false); return; }
+    $("trainStatusText").textContent = "⏳ 学習ジョブを送信しました（数十分かかることがあります）…";
+    pollTrainStatus();
+  }catch(e){
+    const cancelled = e && e.message === "cancelled";
+    endTrainJobUI();
+    $("trainStatus").textContent = cancelled
+      ? "学習をキャンセルしました（送信前です）。"
+      : "⚠ 学習の開始に失敗しました。" + (e && e.message ? e.message : e);
+  }
+}
+$("trainStartBtn").addEventListener("click", startVoiceTraining);
+
+async function pollTrainStatus(){
+  clearTimeout(trainPollTimer);
+  if (!trainJob || trainPollInFlight) return;
+  trainPollInFlight = true;
+  try{
+    const res = await fetch(trainJobUrl("/status/" + trainJob), { headers: rpHeaders() });
+    const data = await res.json();
+    const st = data.status;
+    if (st === "IN_QUEUE"){ trainDeadlineCheckDone = true; $("trainStatusText").textContent = "⏳ キュー待ち（ワーカー起動中かも）…"; }
+    else if (st === "IN_PROGRESS"){ trainDeadlineCheckDone = true; $("trainStatusText").textContent = "🎓 声を学習中…（アプリを閉じても進みます）"; }
+    else if (st === "COMPLETED"){ trainPollInFlight = false; await finishTrainJob(data); return; }
+    else if (st === "FAILED" || st === "CANCELLED" || st === "TIMED_OUT"){
+      endTrainJobUI();
+      $("trainStatus").textContent = "⚠ " +
+        (st === "FAILED" ? "学習に失敗しました。" : "学習ジョブが終了しました（" + st + "）。") +
+        (data.error ? " " + data.error : "");
+      fetchBalance();
+      trainPollInFlight = false;
+      return;
+    }
+  }catch(e){ /* 一時的な通信エラーは次のポーリングで回復を試みる */ }
+  trainPollInFlight = false;
+  if (trainJob) trainPollTimer = setTimeout(pollTrainStatus, 5000);
+}
+
+async function finishTrainJob(data){
+  clearInterval(trainTickTimer); // 名前入力・保存中に自動キャンセルが割り込まないようにする
+  const saved = LS.get("activeTrainJob", null) || {};
+  const out = data.output || {};
+  const weights = pickTrainWeights(out);
+  if (!weights){
+    endTrainJobUI();
+    $("trainStatus").textContent =
+      "⚠ 学習は完了しましたが、重みデータ（gpt / sovits）が見つかりません。出力キー: " +
+      Object.keys(out).join(", ");
+    fetchBalance();
+    return;
+  }
+  const autoName = "学習済み声 " + new Date().toLocaleString("ja-JP");
+  let name = (saved.name || "").trim();
+  if (!name){
+    const entered = prompt("学習が完了しました。学習済み声の名前を入力してください（空欄なら日時で自動命名）", autoName);
+    name = entered && entered.trim() ? entered.trim() : autoName;
+    // 保存に失敗して再試行するときに名前を聞き直さない
+    saved.name = name;
+    LS.set("activeTrainJob", saved);
+  }
+  $("trainStatusText").textContent = "学習済み重みをこの端末に保存中…";
+  let meta;
+  try{
+    const gptBlob = base64ToBlob(weights.gpt);
+    const sovitsBlob = base64ToBlob(weights.sovits);
+    const id = "tv-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
+    meta = {
+      id: id, name: name, createdAt: new Date().toISOString(),
+      sampleDuration: saved.sampleDuration || null,
+      sampleCount: saved.sampleCount || null,
+      epochs: saved.epochs || null,
+      gptSize: gptBlob.size, sovitsSize: sovitsBlob.size,
+      size: gptBlob.size + sovitsBlob.size
+    };
+    await idbTx("readwrite", store => {
+      store.put(meta);
+      store.put({ id: id + "#weights", gptBlob: gptBlob, sovitsBlob: sovitsBlob });
+    }, IDB_TRAINED_STORE);
+  }catch(e){
+    // 完了済みジョブ情報を残し、再読み込みで保存だけ再試行できるようにする
+    endTrainJobUI(false);
+    $("trainStatus").textContent =
+      "⚠ 学習は完了しましたが、重みの保存に失敗しました（端末の空き容量不足の可能性があります）。" +
+      "ページを再読み込みすると、完了済みジョブから保存を再試行できます" +
+      "（RunPod側に結果が残っている間だけ）。" + (e && e.message ? e.message : e);
+    fetchBalance();
+    return;
+  }
+  endTrainJobUI();
+  trainedVoices = [meta].concat(trainedVoices.filter(v => v.id !== meta.id));
+  selectedTrainedVoiceId = meta.id;
+  LS.set("selectedTrainedVoiceId", selectedTrainedVoiceId);
+  $("trainNameInput").value = "";
+  setVoiceMode("trained");
+  renderTrainedVoices();
+  $("trainStatus").textContent =
+    "✅ 学習が完了しました。「" + meta.name + "」（重み " + fmtBytes(meta.size) +
+    "）を保存し、生成モードを学習済み声に切り替えました。上の声クローンでセリフを生成できます。";
+  beep();
+  fetchBalance();
+  $("trainedVoiceList").scrollIntoView({ behavior: "smooth" });
+}
+
+function resumeActiveTrainJob(){
+  if (trainJob){ // このページで学習中: 復帰時に即確認＋Wake Lock再取得
+    acquireWakeLock();
+    pollTrainStatus();
+    return;
+  }
+  if (trainSubmitting) return;
+  const saved = LS.get("activeTrainJob", null);
+  if (!saved || !saved.jobId) return;
+  if (saved.name && !$("trainNameInput").value) $("trainNameInput").value = saved.name;
+  if (saved.epochs) $("trainEpochs").value = saved.epochs;
+  if (!$("apiKey").value.trim()){
+    $("trainStatus").textContent = "↩ 前回の学習ジョブが残っています。RunPod APIキーを入力すると続きを確認できます。";
+    return;
+  }
+  trainJob = saved.jobId;
+  trainJobEndpoint = saved.endpoint || $("endpointId").value.trim();
+  trainJobStart = saved.startTime || Date.now();
+  $("trainStartBtn").disabled = true;
+  $("trainStatusBox").style.display = "block";
+  const elapsed = (Date.now() - trainJobStart) / 1000;
+  const deadlinePassed = elapsed >= TRAIN_AUTO_CANCEL_MIN * 60;
+  // 期限切れでもまず状態確認を優先する（完了済みなら重みを受け取る）
+  trainDeadlineCheckDone = !deadlinePassed;
+  $("trainStatusText").textContent = deadlinePassed
+    ? "↩ 前回の学習を確認中…（自動停止の期限を過ぎています。まだ実行中ならキャンセルします）"
+    : "↩ 前回の学習の続きを確認中…";
+  acquireWakeLock();
+  startTrainTimers();
+  pollTrainStatus();
+}
+$("apiKey").addEventListener("change", () => { if (!trainJob && !trainSubmitting) resumeActiveTrainJob(); });
 
 // ---------- 続き生成（動画延長）＋結合 ----------
 // 元動画の最終フレームを入力画像にして続きを生成し、完了後に前後を結合できる。
@@ -3059,10 +3674,12 @@ renderSlots();
 renderVideoHistory();
 restoreInputImage();
 restoreVoice(); // 参照音声・生成済みの声を復元する
+loadTrainedVoices(); // 学習済み声の一覧を復元する
 initFx();
 fetchBalance();
 resumeActiveJob(); // 前回の生成が残っていれば続きから確認する
 resumeActiveVoiceJob(); // 前回の声生成が残っていれば続きから確認する
+resumeActiveTrainJob(); // 前回の声の学習が残っていれば続きから確認する
 restoreSfxPendingAudio(); // 未合成の生成済み効果音があれば復元する
 resumeActiveSfxJob(); // 前回の効果音自動生成が残っていれば続きから確認する
 </script>
