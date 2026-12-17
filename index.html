@@ -207,6 +207,7 @@ input[type=file]{display:none}
 
 <section>
   <button class="btn-primary" id="generateBtn">▶ 生成する</button>
+  <p class="note" style="text-align:center;margin:8px 0 0">生成中は画面を閉じたり他のアプリに切り替えても大丈夫です。戻ってくれば続きから確認できます（生成自体はサーバー側で進みます）。</p>
   <div id="statusBox">
     <p id="statusText" style="margin:12px 0 0"></p>
     <div class="progress"><div id="progressBar"></div></div>
@@ -330,6 +331,7 @@ const LORAS = [
 let imageData = null;      // {base64, w, h, thumb}
 let resPreset = 624, mode = "fast";
 let currentJob = null, pollTimer = null, tickTimer = null, jobStart = 0, balanceBefore = null;
+let jobAutoCancelMin = 5, wakeLock = null, pollInFlight = false, deadlineCheckDone = true;
 let lastSeed = LS.get("lastSeed", null), lastSettings = null, genericTouched = false, pendingMeta = null;
 
 // ---------- 設定の保存・復元 ----------
@@ -549,7 +551,7 @@ function collectSettings(){
     seed: $("seed").value
   };
 }
-function applySettings(s){
+function applySettings(s, noScroll){
   if (!s) return;
   $("promptJa").value = s.promptJa || ""; $("promptEn").value = s.promptEn || "";
   $("negativePrompt").value = s.negative || "";
@@ -574,7 +576,7 @@ function applySettings(s){
   [...$("modeSeg").children].forEach(x => x.classList.toggle("on", x.dataset.mode === mode));
   $("seed").value = s.seed || "";
   syncGenericLabels(); updateResInfo(); updateFinalPreview();
-  window.scrollTo({top:0, behavior:"smooth"});
+  if (!noScroll) window.scrollTo({top:0, behavior:"smooth"});
 }
 
 function showError(msg){
@@ -601,6 +603,79 @@ function fmtTime(sec){
   sec = Math.max(0, Math.floor(sec));
   return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
 }
+
+
+// ---------- 生成中ジョブの保存・復帰（バックグラウンド対策） ----------
+// スマホブラウザはバックグラウンドでページを破棄・再読み込みすることがあるため、
+// 送信直後にジョブ情報をlocalStorageへ保存し、戻ってきたときにポーリングを再開する。
+function saveActiveJob(){
+  if (!currentJob) return;
+  LS.set("activeJob", {
+    jobId: currentJob,
+    endpoint: $("endpointId").value.trim(),
+    startTime: jobStart,
+    autoCancelMinutes: jobAutoCancelMin,
+    balanceBefore: balanceBefore,
+    settings: lastSettings,
+    pendingMeta: pendingMeta,
+    thumbnail: pendingMeta ? pendingMeta.thumb : null
+  });
+}
+function clearActiveJob(){ LS.set("activeJob", null); }
+
+async function acquireWakeLock(){
+  try{
+    if (!("wakeLock" in navigator) || wakeLock || document.visibilityState !== "visible") return;
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", () => { wakeLock = null; });
+  }catch(e){ wakeLock = null; /* 非対応・拒否時は無視（復帰処理でカバー） */ }
+}
+function releaseWakeLock(){
+  try{ if (wakeLock) wakeLock.release(); }catch(e){}
+  wakeLock = null;
+}
+
+function resumeActiveJob(){
+  if (currentJob){ // このページで生成中: 復帰時に即確認＋Wake Lock再取得
+    acquireWakeLock();
+    pollStatus();
+    return;
+  }
+  const saved = LS.get("activeJob", null);
+  if (!saved || !saved.jobId) return;
+  if (!$("apiKey").value.trim()){
+    $("settingsDetails").open = true;
+    showError("前回の生成ジョブが残っています。RunPod APIキーを入力すると続きを確認できます。");
+    return;
+  }
+  currentJob = saved.jobId;
+  jobStart = saved.startTime || Date.now();
+  jobAutoCancelMin = Number(saved.autoCancelMinutes) || Number($("autoCancelMin").value || 5);
+  $("autoCancelMin").value = jobAutoCancelMin;
+  if (saved.endpoint) $("endpointId").value = saved.endpoint;
+  balanceBefore = (saved.balanceBefore === undefined ? null : saved.balanceBefore);
+  lastSettings = saved.settings || null;
+  pendingMeta = saved.pendingMeta || null;
+  if (pendingMeta && !pendingMeta.thumb && saved.thumbnail) pendingMeta.thumb = saved.thumbnail;
+  if (lastSettings) applySettings(lastSettings, true);
+  hideError();
+  $("generateBtn").disabled = true;
+  $("statusBox").style.display = "block";
+  const elapsed = (Date.now() - jobStart) / 1000;
+  const deadlinePassed = elapsed >= jobAutoCancelMin * 60;
+  // 期限切れでも、まず状態確認を優先する（完了済みなら結果を受け取る）。
+  // 実行中と分かった時点でタイマー側が自動キャンセルする。
+  deadlineCheckDone = !deadlinePassed;
+  $("statusText").textContent = deadlinePassed
+    ? "↩ 前回の生成を確認中…（自動停止の期限を過ぎています。まだ実行中ならキャンセルします）"
+    : "↩ 前回の生成の続きを確認中…";
+  acquireWakeLock();
+  startTimers();
+  pollStatus();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") resumeActiveJob();
+});
 
 async function startGeneration(override){
   hideError();
@@ -659,6 +734,10 @@ async function startGeneration(override){
     if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0, 500));
     currentJob = data.id;
     jobStart = Date.now();
+    jobAutoCancelMin = Number($("autoCancelMin").value || 5);
+    deadlineCheckDone = true;
+    saveActiveJob();
+    acquireWakeLock();
     startTimers();
     pollStatus();
   }catch(e){
@@ -673,13 +752,13 @@ function startTimers(){
   clearInterval(tickTimer);
   tickTimer = setInterval(() => {
     const elapsed = (Date.now() - jobStart) / 1000;
-    const limit = Number($("autoCancelMin").value || 5) * 60;
+    const limit = jobAutoCancelMin * 60; // 絶対時刻(jobStart)基準なのでバックグラウンド時間も数える
     $("elapsedVal").textContent = fmtTime(elapsed);
     $("remainVal").textContent = fmtTime(limit - elapsed);
     const cost = elapsed * COST_PER_SEC;
     $("costVal").innerHTML = fmtJPY(cost) + '<div class="note">' + fmtUSD(cost) + "</div>";
     $("progressBar").style.width = Math.min(95, 5 + elapsed / limit * 90) + "%";
-    if (elapsed >= limit && currentJob){
+    if (elapsed >= limit && currentJob && deadlineCheckDone){
       $("statusText").textContent = "⏰ 自動キャンセル中（上限時間に到達）…";
       cancelJob(true);
     }
@@ -688,27 +767,32 @@ function startTimers(){
 
 async function pollStatus(){
   clearTimeout(pollTimer);
-  if (!currentJob) return;
+  if (!currentJob || pollInFlight) return;
+  pollInFlight = true;
   try{
     const res = await fetch(jobUrl("/status/" + currentJob), { headers: rpHeaders() });
     const data = await res.json();
     const st = data.status;
-    if (st === "IN_QUEUE") $("statusText").textContent = "⏳ キュー待ち（ワーカー起動中かも）…";
-    else if (st === "IN_PROGRESS") $("statusText").textContent = "🎬 生成中…";
-    else if (st === "COMPLETED"){ await finishJob(data); return; }
+    if (st === "IN_QUEUE"){ deadlineCheckDone = true; $("statusText").textContent = "⏳ キュー待ち（ワーカー起動中かも）…"; }
+    else if (st === "IN_PROGRESS"){ deadlineCheckDone = true; $("statusText").textContent = "🎬 生成中…"; }
+    else if (st === "COMPLETED"){ pollInFlight = false; await finishJob(data); return; }
     else if (st === "FAILED" || st === "CANCELLED" || st === "TIMED_OUT"){
       endJobUI();
       showError((st === "FAILED" ? "生成に失敗しました。" : "ジョブが終了しました（" + st + "）。") +
         (data.error ? "\n\n" + data.error : ""));
       fetchBalance();
+      pollInFlight = false;
       return;
     }
   }catch(e){ /* 一時的な通信エラーは次のポーリングで回復を試みる */ }
-  pollTimer = setTimeout(pollStatus, 5000);
+  pollInFlight = false;
+  if (currentJob) pollTimer = setTimeout(pollStatus, 5000);
 }
 
 function endJobUI(){
   currentJob = null;
+  clearActiveJob();
+  releaseWakeLock();
   clearTimeout(pollTimer); clearInterval(tickTimer);
   $("generateBtn").disabled = false;
   $("statusBox").style.display = "none";
@@ -1066,6 +1150,7 @@ renderSlots();
 renderVideoHistory();
 initFx();
 fetchBalance();
+resumeActiveJob(); // 前回の生成が残っていれば続きから確認する
 </script>
 </body>
 </html>
