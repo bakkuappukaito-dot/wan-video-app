@@ -153,8 +153,42 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
 </style>
 </head>
 <body>
+<div id="pwGate" style="position:fixed;inset:0;z-index:9999;background:#12121a;color:#f0f0f5;display:flex;align-items:center;justify-content:center;padding:20px">
+  <div style="width:100%;max-width:340px;background:#1c1c28;border:1px solid #33334a;border-radius:16px;padding:24px;text-align:center">
+    <div style="font-size:34px;margin-bottom:8px">🔒</div>
+    <h2 style="margin:0 0 6px;font-size:18px">Wan動画生成</h2>
+    <p style="margin:0 0 16px;color:#9a9ab0;font-size:13px">パスワードを入力してください</p>
+    <input id="pwInput" type="password" autocomplete="current-password" placeholder="パスワード" style="width:100%;box-sizing:border-box;padding:12px;border-radius:10px;border:1px solid #33334a;background:#232333;color:#f0f0f5;font-size:16px;text-align:center">
+    <button id="pwBtn" style="width:100%;margin-top:12px;padding:12px;border:0;border-radius:10px;background:#e8436b;color:#fff;font-size:16px;font-weight:700;cursor:pointer">開く</button>
+    <p id="pwErr" style="display:none;margin:12px 0 0;color:#ff5c5c;font-size:13px">パスワードが違います</p>
+  </div>
+</div>
+<script>
+(function(){
+  var HASH="daa6a5cc2ad18de55b8956f55eb80b840ce6d062aea2fbf4fa0adfc7f1beb8bb", KEY="wan-video-unlocked";
+  var gate=document.getElementById("pwGate");
+  function unlocked(){ try{ return localStorage.getItem(KEY)===HASH; }catch(e){ return false; } }
+  function show(){ gate.style.display="flex"; var i=document.getElementById("pwInput"); if(i){ i.value=""; setTimeout(function(){i.focus();},50); } }
+  function hide(){ gate.style.display="none"; }
+  if(unlocked()) hide(); else show();
+  async function tryUnlock(){
+    var v=document.getElementById("pwInput").value;
+    var buf=await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v));
+    var hex=Array.from(new Uint8Array(buf)).map(function(b){return b.toString(16).padStart(2,"0");}).join("");
+    if(hex===HASH){ try{ localStorage.setItem(KEY,HASH); }catch(e){} document.getElementById("pwErr").style.display="none"; hide(); }
+    else { document.getElementById("pwErr").style.display="block"; }
+  }
+  document.getElementById("pwBtn").addEventListener("click",tryUnlock);
+  document.getElementById("pwInput").addEventListener("keydown",function(e){ if(e.key==="Enter") tryUnlock(); });
+  document.addEventListener("DOMContentLoaded",function(){
+    var b=document.getElementById("lockBtn");
+    if(b) b.addEventListener("click",function(){ try{ localStorage.removeItem(KEY); }catch(e){} show(); });
+  });
+})();
+</script>
 <header>
   <h1>🎬 Wan動画生成</h1>
+  <button class="btn-small" id="lockBtn" title="ロック" aria-label="ロック" style="padding:5px 9px">🔒</button>
   <div id="balanceBox">
     <div class="note">RunPod残高</div>
     <div><span id="balanceVal">—</span> <button class="btn-small" id="balanceRefresh" style="padding:3px 9px">↻</button></div>
