@@ -128,6 +128,20 @@ input[type=file]{display:none}
 .queueItem .player{display:none;margin-top:8px}.queueItem .player.open{display:block}
 .queueItem video{width:100%;border-radius:10px;background:#000}
 .queueItem .qerr{color:#ffb3c0;font-size:12px;white-space:pre-wrap;word-break:break-all;margin-top:6px}
+
+.stepperRow{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);margin:6px 0}
+.stepperRow>span{width:38px;flex:0 0 auto}
+.stepperRow .stepBtn{width:48px;height:44px;flex:0 0 auto;font-size:20px;padding:0;border-radius:10px}
+.stepperRow input[type=number]{flex:1;min-width:0;text-align:center;padding:10px 4px;font-variant-numeric:tabular-nums}
+details.sectionDetails>summary{cursor:pointer;font-size:14px;color:var(--muted);letter-spacing:.05em;font-weight:700;padding:2px 0;list-style:none}
+details.sectionDetails>summary::-webkit-details-marker{display:none}
+details.sectionDetails>summary::after{content:" ▸";color:var(--muted)}
+details.sectionDetails[open]>summary::after{content:" ▾"}
+details.sectionDetails>summary{margin-bottom:2px}
+details.sectionDetails[open]>summary{margin-bottom:10px}
+.videoItem.favorite{border-color:#e8b93e}
+.videoItem .favBtn{flex:0 0 auto;width:44px;height:44px;font-size:20px;padding:0;background:transparent;border:none;color:var(--muted)}
+.videoItem.favorite .favBtn{color:#e8b93e}
 </style>
 </head>
 <body>
@@ -166,7 +180,7 @@ input[type=file]{display:none}
   </details>
 </section>
 
-<section>
+<section id="imageSection">
   <h2>1. 画像</h2>
   <label class="uploadBtn" for="imageInput" id="uploadLabel">📷 画像を選ぶ（カメラ / ギャラリー）</label>
   <input type="file" id="imageInput" accept="image/*">
@@ -178,7 +192,7 @@ input[type=file]{display:none}
   <p class="note">選んだ画像（縮小済み）はこの端末内にだけ保存され、再読み込みやアプリ復帰後も自動で復元されます。サーバーには保存されません。「画像を消す」を押すと端末内保存からも削除されます。</p>
 </section>
 
-<section>
+<section id="promptSection">
   <h2>2. プロンプト</h2>
   <label>プロンプト（日本語でも英語でもOK）</label>
   <textarea id="prompt" placeholder="例：カメラ目線でゆっくり微笑む / slowly smiling, looking at the camera"></textarea>
@@ -194,21 +208,30 @@ input[type=file]{display:none}
   <textarea id="finalPromptPreview" readonly style="min-height:52px;color:var(--muted)"></textarea>
 </section>
 
-<section>
+<section id="slotSection">
+  <h2>プロンプトスロット</h2>
+  <div class="row">
+    <input type="text" id="slotName" placeholder="スロット名">
+    <button id="slotSave" style="flex:0 0 auto">保存</button>
+  </div>
+  <div id="slotList" style="margin-top:10px"></div>
+</section>
+
+<section id="loraSection">
   <h2>3. LoRA（最大3つ＋汎用）</h2>
   <div class="lora" id="genericLoraBox">
     <label class="head" style="margin:0"><input type="checkbox" id="genericToggle" checked>
       <span class="name">汎用NSFW</span><span class="trig">nsfwsks</span></label>
     <div class="sliders">
-      <div class="sliderRow"><span>HIGH</span><input type="range" id="genericHigh" min="0" max="1.5" step="0.05" value="0.8"><span class="val" id="genericHighVal">0.80</span></div>
-      <div class="sliderRow"><span>LOW</span><input type="range" id="genericLow" min="0" max="1.5" step="0.05" value="1.0"><span class="val" id="genericLowVal">1.00</span></div>
+      <div class="stepperRow"><span>HIGH</span><button type="button" class="stepBtn" data-step-target="genericHigh" data-step="-0.05" aria-label="HIGHを下げる">−</button><input type="number" class="weightInput" id="genericHigh" min="0" max="1.5" step="0.05" value="0.80" inputmode="decimal"><button type="button" class="stepBtn" data-step-target="genericHigh" data-step="0.05" aria-label="HIGHを上げる">＋</button></div>
+      <div class="stepperRow"><span>LOW</span><button type="button" class="stepBtn" data-step-target="genericLow" data-step="-0.05" aria-label="LOWを下げる">−</button><input type="number" class="weightInput" id="genericLow" min="0" max="1.5" step="0.05" value="1.00" inputmode="decimal"><button type="button" class="stepBtn" data-step-target="genericLow" data-step="0.05" aria-label="LOWを上げる">＋</button></div>
       <p class="note">モーションLoRAと重ねると自動で 0.6 / 0.8 に弱めます（手動変更したらその値を使います）。</p>
     </div>
   </div>
   <div id="loraList"></div>
 </section>
 
-<section>
+<section id="genSettingsSection">
   <h2>4. 生成設定</h2>
   <label>解像度</label>
   <div class="seg" id="resSeg">
@@ -438,20 +461,13 @@ input[type=file]{display:none}
   </div>
 </section>
 
-<section>
-  <h2>プロンプトスロット</h2>
-  <div class="row">
-    <input type="text" id="slotName" placeholder="スロット名">
-    <button id="slotSave" style="flex:0 0 auto">保存</button>
-  </div>
-  <div id="slotList" style="margin-top:10px"></div>
-</section>
 
-<section>
+<section id="historySection">
   <h2>🎞 過去の動画（この端末内のみ）</h2>
   <p class="note">生成した動画はこのスマホのブラウザ内（IndexedDB）にだけ保存されます。サーバーやクラウドには送られません。ブラウザのサイトデータを消すと動画も消えるので、大事なものはダウンロードして保管してください。</p>
   <p class="note" id="videoStorageInfo">保存容量を確認中…</p>
   <p class="note" id="videoHistoryStatus"></p>
+  <label class="switch"><input type="checkbox" id="favOnlyToggle"><span>⭐ お気に入りのみ表示 <span class="note" id="favCount"></span></span></label>
   <div id="videoHistoryList"></div>
   <div id="legacyHistoryWrap" style="display:none">
     <label>設定のみの履歴（旧形式・動画なし）</label>
@@ -606,6 +622,40 @@ $("jpyRate").addEventListener("change", () => { // 手動上書き
 });
 $("fxRefresh").addEventListener("click", () => { $("fxInfo").textContent = "為替レート取得中…"; fetchFx(); });
 
+// ---------- セクションの折りたたみ（開閉状態を記憶） ----------
+const SECTION_DEFAULT_OPEN = { imageSection:true, promptSection:true, slotSection:false,
+  loraSection:true, genSettingsSection:true, queueSection:false, resultBox:true,
+  sfxPanel:false, voiceSection:false, voiceTrainSection:false, historySection:false };
+function initCollapsibleSections(){
+  const saved = LS.get("sectionOpen", {});
+  document.querySelectorAll("main > section").forEach((sec, idx) => {
+    const h2 = sec.querySelector(":scope > h2");
+    if (!h2) return; // 設定（既にdetails）と生成ボタン欄はそのまま
+    const key = sec.id || ("section" + idx);
+    const details = document.createElement("details");
+    details.className = "sectionDetails";
+    details.dataset.sectionKey = key;
+    const summary = document.createElement("summary");
+    summary.textContent = h2.textContent;
+    details.appendChild(summary);
+    [...sec.childNodes].forEach(node => { if (node !== h2) details.appendChild(node); });
+    h2.remove();
+    sec.appendChild(details);
+    details.open = saved[key] !== undefined ? !!saved[key] : !!SECTION_DEFAULT_OPEN[key];
+    details.addEventListener("toggle", () => {
+      const cur = LS.get("sectionOpen", {});
+      cur[key] = details.open;
+      LS.set("sectionOpen", cur);
+    });
+  });
+}
+function openSection(id){
+  const sec = $(id);
+  if (!sec) return;
+  const details = sec.querySelector(":scope > details.sectionDetails");
+  if (details && !details.open) details.open = true; // toggleイベントで状態も保存される
+}
+
 // ---------- LoRA UI ----------
 function buildLoraUI(){
   const wrap = $("loraList");
@@ -616,8 +666,8 @@ function buildLoraUI(){
       '<label class="head" style="margin:0"><input type="checkbox" id="chk_' + l.id + '">' +
       '<span class="name">' + l.name + '</span><span class="trig">' + l.trigger + '</span></label>' +
       '<div class="sliders">' +
-      '<div class="sliderRow"><span>HIGH</span><input type="range" id="hw_' + l.id + '" min="0" max="1.5" step="0.05" value="' + l.hw + '"><span class="val" id="hwv_' + l.id + '">' + l.hw.toFixed(2) + '</span></div>' +
-      '<div class="sliderRow"><span>LOW</span><input type="range" id="lw_' + l.id + '" min="0" max="1.5" step="0.05" value="' + l.lw + '"><span class="val" id="lwv_' + l.id + '">' + l.lw.toFixed(2) + '</span></div>' +
+      '<div class="stepperRow"><span>HIGH</span><button type="button" class="stepBtn" data-step-target="hw_' + l.id + '" data-step="-0.05" aria-label="HIGHを下げる">−</button><input type="number" class="weightInput" id="hw_' + l.id + '" min="0" max="1.5" step="0.05" value="' + l.hw.toFixed(2) + '" inputmode="decimal"><button type="button" class="stepBtn" data-step-target="hw_' + l.id + '" data-step="0.05" aria-label="HIGHを上げる">＋</button></div>' +
+      '<div class="stepperRow"><span>LOW</span><button type="button" class="stepBtn" data-step-target="lw_' + l.id + '" data-step="-0.05" aria-label="LOWを下げる">−</button><input type="number" class="weightInput" id="lw_' + l.id + '" min="0" max="1.5" step="0.05" value="' + l.lw.toFixed(2) + '" inputmode="decimal"><button type="button" class="stepBtn" data-step-target="lw_' + l.id + '" data-step="0.05" aria-label="LOWを上げる">＋</button></div>' +
       '</div>';
     wrap.appendChild(div);
     $("chk_" + l.id).addEventListener("change", e => {
@@ -627,31 +677,44 @@ function buildLoraUI(){
       div.classList.toggle("on", e.target.checked);
       autoGenericWeights(); updateFinalPreview();
     });
-    ["hw_","lw_"].forEach(p => $(p + l.id).addEventListener("input", e => {
-      $(p + "v_" + l.id).textContent = Number(e.target.value).toFixed(2);
+    ["hw_","lw_"].forEach(p => $(p + l.id).addEventListener("change", e => {
+      e.target.value = clampWeight(e.target.value).toFixed(2);
     }));
   });
 }
 function selectedLoras(){
   return LORAS.filter(l => $("chk_" + l.id).checked).map(l => ({
     id:l.id, name:l.name, high:l.high, low:l.low, trigger:l.trigger,
-    hw:Number($("hw_" + l.id).value), lw:Number($("lw_" + l.id).value)
+    hw:clampWeight($("hw_" + l.id).value), lw:clampWeight($("lw_" + l.id).value)
   }));
 }
 function autoGenericWeights(){
   if (genericTouched) return;
   const combined = selectedLoras().length > 0;
-  $("genericHigh").value = combined ? 0.6 : 0.8;
-  $("genericLow").value  = combined ? 0.8 : 1.0;
+  $("genericHigh").value = (combined ? 0.6 : 0.8).toFixed(2);
+  $("genericLow").value  = (combined ? 0.8 : 1.0).toFixed(2);
   syncGenericLabels();
 }
 function syncGenericLabels(){
-  $("genericHighVal").textContent = Number($("genericHigh").value).toFixed(2);
-  $("genericLowVal").textContent  = Number($("genericLow").value).toFixed(2);
   $("genericLoraBox").classList.toggle("on", $("genericToggle").checked);
 }
+function clampWeight(v){
+  const n = Number(v);
+  if (!isFinite(n)) return 0;
+  return Math.min(1.5, Math.max(0, Math.round(n * 100) / 100));
+}
+// LoRA強度ステッパー（−／＋ボタン。バーは誤タップしやすいため使わない）
+document.addEventListener("click", e => {
+  const btn = e.target.closest ? e.target.closest(".stepBtn") : null;
+  if (!btn) return;
+  const input = $(btn.dataset.stepTarget);
+  if (!input) return;
+  input.value = clampWeight(clampWeight(input.value) + Number(btn.dataset.step)).toFixed(2);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+});
 $("genericToggle").addEventListener("change", () => { syncGenericLabels(); updateFinalPreview(); });
-["genericHigh","genericLow"].forEach(id => $(id).addEventListener("input", () => { genericTouched = true; syncGenericLabels(); }));
+["genericHigh","genericLow"].forEach(id => { $(id).addEventListener("input", () => { genericTouched = true; syncGenericLabels(); }); $(id).addEventListener("change", e => { e.target.value = clampWeight(e.target.value).toFixed(2); }); });
 
 // ---------- 画像 ----------
 $("imageInput").addEventListener("change", e => {
@@ -795,7 +858,7 @@ function collectSettings(){
     negative: $("negativePrompt").value,
     identity: $("identityToggle").checked, trigger: $("triggerToggle").checked,
     generic: $("genericToggle").checked,
-    genericHigh: Number($("genericHigh").value), genericLow: Number($("genericLow").value),
+    genericHigh: clampWeight($("genericHigh").value), genericLow: clampWeight($("genericLow").value),
     loras: selectedLoras().map(l => ({id:l.id, hw:l.hw, lw:l.lw})),
     resPreset, seconds: Number($("seconds").value), mode,
     seed: $("seed").value
@@ -808,15 +871,14 @@ function applySettings(s, noScroll){
   $("identityToggle").checked = s.identity !== false;
   $("triggerToggle").checked = s.trigger !== false;
   $("genericToggle").checked = s.generic !== false;
-  if (s.genericHigh !== undefined){ $("genericHigh").value = s.genericHigh; $("genericLow").value = s.genericLow; genericTouched = true; }
+  if (s.genericHigh !== undefined){ $("genericHigh").value = clampWeight(s.genericHigh).toFixed(2); $("genericLow").value = clampWeight(s.genericLow).toFixed(2); genericTouched = true; }
   LORAS.forEach(l => {
     const sel = (s.loras || []).find(x => x.id === l.id);
     $("chk_" + l.id).checked = !!sel;
     $("lora_" + l.id).classList.toggle("on", !!sel);
     if (sel){
-      $("hw_" + l.id).value = sel.hw; $("lw_" + l.id).value = sel.lw;
-      $("hwv_" + l.id).textContent = Number(sel.hw).toFixed(2);
-      $("lwv_" + l.id).textContent = Number(sel.lw).toFixed(2);
+      $("hw_" + l.id).value = clampWeight(sel.hw).toFixed(2);
+      $("lw_" + l.id).value = clampWeight(sel.lw).toFixed(2);
     }
   });
   resPreset = s.resPreset || 624;
@@ -1085,7 +1147,7 @@ function renderQueue(){
             };
             lastResultBlob = blob;
             $("concatBtn").style.display = "block";
-            $("resultBox").style.display = "block";
+            $("resultBox").style.display = "block"; openSection("resultBox");
             concatContinuation();
           });
       }
@@ -1251,7 +1313,7 @@ async function startGeneration(override){
   if (!saved) showError("⚠ キューを端末に保存できませんでした。このページを開いている間は生成できますが、再読み込みすると待機中の項目が消える可能性があります。");
   clearContinuationSource();
   renderQueue(); updateQueueStatusBox();
-  $("queueSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  openSection("queueSection"); $("queueSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
   processQueue();
 }
 
@@ -1415,7 +1477,7 @@ async function finishQueueItem(item, data){
   $("resultVideo").src = url;
   $("downloadLink").href = url;
   $("downloadLink").download = "wan-" + new Date().toISOString().replace(/[:.]/g, "-") + ".mp4";
-  $("resultBox").style.display = "block";
+  $("resultBox").style.display = "block"; openSection("resultBox");
   let info = "シード: " + (item.settings ? item.settings.seed : "—");
   if (item.execSec) info += " ／ 実行時間: " + fmtTime(item.execSec);
   if (costUSD !== null) info += " ／ コスト約: " + fmtMoney(costUSD);
@@ -1584,6 +1646,7 @@ const idbGetAll = () => idbTx("readonly", store => store.getAll());
 const idbGet = id => idbTx("readonly", store => store.get(id));
 const idbDelete = id => idbTx("readwrite", store => store.delete(id));
 const idbClear = () => idbTx("readwrite", store => store.clear());
+const idbPut = rec => idbTx("readwrite", store => store.put(rec));
 
 // ---------- 入力画像の端末内保存・復元 ----------
 // 縮小済み画像をIndexedDBにBlobで保存し、再読み込み/復帰時に復元する。
@@ -1714,6 +1777,14 @@ function loraSummary(rec){
   return names.length ? names.join("、") : "LoRAなし";
 }
 
+let favOnly = LS.get("favOnly", false) === true;
+$("favOnlyToggle").checked = favOnly;
+$("favOnlyToggle").addEventListener("change", e => {
+  favOnly = e.target.checked;
+  LS.set("favOnly", favOnly);
+  renderVideoHistory();
+});
+
 async function renderVideoHistory(){
   const wrap = $("videoHistoryList");
   // 再描画前に再生用URLを解放
@@ -1734,12 +1805,18 @@ async function renderVideoHistory(){
   updateSfxTargetOptions();
   const total = records.reduce((sum, r) => sum + (r.size || (r.blob ? r.blob.size : 0)), 0);
   updateStorageInfo(records.length, total);
+  const favRecords = records.filter(r => r.favorite);
+  $("favCount").textContent = "（" + favRecords.length + "本）";
+  $("historyClear").textContent = favRecords.length ? "お気に入り以外を全部消す" : "動画履歴を全部消す";
+  const shownRecords = favOnly ? favRecords : records;
   wrap.innerHTML = "";
   if (!records.length){
     wrap.innerHTML = '<p class="note">過去の動画はまだありません。生成すると自動でここに保存されます。</p>';
+  }else if (!shownRecords.length){
+    wrap.innerHTML = '<p class="note">お気に入りはまだありません。動画の右上の☆を押すとお気に入りになります。</p>';
   }
-  records.forEach(rec => {
-    const div = document.createElement("div"); div.className = "videoItem";
+  shownRecords.forEach(rec => {
+    const div = document.createElement("div"); div.className = "videoItem" + (rec.favorite ? " favorite" : "");
     const cost = rec.costJPY !== null && rec.costJPY !== undefined
       ? " ／ ¥" + (Math.abs(rec.costJPY) < 100 ? rec.costJPY.toFixed(1) : Math.round(rec.costJPY).toLocaleString("ja-JP")) +
         (rec.costUSD !== null && rec.costUSD !== undefined ? "（" + fmtUSD(rec.costUSD) + "）" : "")
@@ -1748,6 +1825,7 @@ async function renderVideoHistory(){
       '<div class="head">' +
         (rec.thumb ? '<img alt="">' : '<div class="noThumb">🎬</div>') +
         '<div class="info"><div class="t"></div><div class="s promptLine"></div><div class="s metaLine"></div></div>' +
+        '<button type="button" class="favBtn" aria-label="お気に入り">' + (rec.favorite ? "★" : "☆") + '</button>' +
         '<span aria-hidden="true">▶</span>' +
       '</div>' +
       '<div class="player"><video controls playsinline loop></video></div>' +
@@ -1814,8 +1892,17 @@ async function renderVideoHistory(){
     const restoreBtn = div.querySelector(".restoreBtn");
     if (rec.settings) restoreBtn.addEventListener("click", () => applySettings(rec.settings));
     else restoreBtn.disabled = true;
+    div.querySelector(".favBtn").addEventListener("click", async e => {
+      e.stopPropagation();
+      const next = !rec.favorite;
+      try{
+        await idbPut(Object.assign({}, rec, { favorite: next }));
+        rec.favorite = next;
+      }catch(err){ alert("お気に入りの保存に失敗しました: " + (err && err.message ? err.message : err)); return; }
+      renderVideoHistory();
+    });
     div.querySelector(".delBtn").addEventListener("click", async () => {
-      if (!confirm("この動画を履歴から削除しますか？（元に戻せません）")) return;
+      if (!confirm((rec.favorite ? "この動画はお気に入りです。" : "") + "この動画を履歴から削除しますか？（元に戻せません）")) return;
       revokeVideoUrl(rec.id);
       try{ await idbDelete(rec.id); }catch(e){ alert("削除に失敗しました: " + (e && e.message ? e.message : e)); }
       renderVideoHistory();
@@ -1974,7 +2061,7 @@ function openSfxAuto(blob, rec, preferResult){
     updateSfxTargetOptions("__override");
   }
   if (!sfxJob && !sfxPendingAudio) $("sfxStatus").textContent = "";
-  $("sfxPanel").scrollIntoView({ behavior: "smooth" });
+  openSection("sfxPanel"); $("sfxPanel").scrollIntoView({ behavior: "smooth" });
 }
 $("resultSfxBtn").addEventListener("click", () => {
   if (!lastResultBlob){ alert("先に動画を生成してください"); return; }
@@ -2683,7 +2770,7 @@ function openVoiceAttach(blob, rec){
   $("voiceMergeStatus").textContent = voiceResult
     ? "生成済みの声を合成できます。"
     : "先に上の「声を生成する」で声を作ってください（生成済みの声があれば自動で復元されます）。";
-  $("voiceMergeBox").scrollIntoView({ behavior: "smooth" });
+  openSection("voiceSection"); $("voiceMergeBox").scrollIntoView({ behavior: "smooth" });
 }
 $("resultVoiceBtn").addEventListener("click", () => {
   if (!lastResultBlob){ alert("先に動画を生成してください"); return; }
@@ -3102,7 +3189,7 @@ function renderTrainedVoices(){
       LS.set("selectedTrainedVoiceId", selectedTrainedVoiceId);
       setVoiceMode("trained");
       renderTrainedVoices();
-      $("voiceSection").scrollIntoView({ behavior: "smooth" });
+      openSection("voiceSection"); $("voiceSection").scrollIntoView({ behavior: "smooth" });
     });
     div.appendChild(selectBtn);
 
@@ -3658,7 +3745,7 @@ async function concatContinuation(){
     $("resultVideo").src = url;
     $("downloadLink").href = url;
     $("downloadLink").download = "wan-merged-" + new Date().toISOString().replace(/[:.]/g, "-") + "." + ext;
-    $("resultBox").style.display = "block";
+    $("resultBox").style.display = "block"; openSection("resultBox");
     lastConcat = null;
     btn.style.display = "none";
     status("✅ 結合完了しました（" + ext + " / " + fmtBytes(outBlob.size) + "）。" +
@@ -3707,16 +3794,32 @@ function renderHistory(){
   });
 }
 $("historyClear").addEventListener("click", async () => {
-  if (!confirm("保存した動画を全部消しますか？（この端末内の動画履歴と旧形式の設定履歴が消え、元に戻せません）")) return;
+  let records = [];
+  try{ records = (await idbGetAll()) || []; }catch(e){}
+  const favs = records.filter(r => r.favorite);
+  if (favs.length && favs.length === records.length){
+    alert("お気に入りしか残っていないため、削除しません。個別に削除してください。");
+    return;
+  }
+  const msg = favs.length
+    ? "お気に入り" + favs.length + "本を残して、他の動画と旧形式の設定履歴を全部消しますか？（元に戻せません）"
+    : "保存した動画を全部消しますか？（この端末内の動画履歴と旧形式の設定履歴が消え、元に戻せません）";
+  if (!confirm(msg)) return;
   [...activeVideoUrls.keys()].forEach(revokeVideoUrl);
-  try{ await idbClear(); }
-  catch(e){ alert("動画履歴の削除に失敗しました: " + (e && e.message ? e.message : e)); }
+  try{
+    if (favs.length){
+      for (const r of records) if (!r.favorite) await idbDelete(r.id);
+    }else{
+      await idbClear();
+    }
+  }catch(e){ alert("動画履歴の削除に失敗しました: " + (e && e.message ? e.message : e)); }
   LS.set("history", []);
   $("videoHistoryStatus").textContent = "";
   renderVideoHistory();
 });
 
 // ---------- 初期化 ----------
+initCollapsibleSections();
 loadSettings();
 updateMediaEndpointWarnings();
 buildLoraUI();
