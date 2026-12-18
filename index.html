@@ -198,6 +198,7 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
   <textarea id="prompt" placeholder="例：カメラ目線でゆっくり微笑む / slowly smiling, looking at the camera"></textarea>
   <p class="note">Wanのテキストエンコーダは多言語対応なので、日本語のままでも生成できます。動きの用語は英語の方が安定しやすいです。LoRAのトリガーワードは英語で自動追加されます。</p>
   <label class="switch"><input type="checkbox" id="identityToggle" checked><span>同一性固定文を先頭に付ける（顔を変えない）</span></label>
+  <label class="switch"><input type="checkbox" id="staticCameraToggle" checked><span>カメラ固定文「Static camera.」を付ける（ズームアウト等ではOFF）</span></label>
   <label class="switch"><input type="checkbox" id="triggerToggle" checked><span>選択中LoRAのトリガーワードを自動で付ける</span></label>
   <details>
     <summary>ネガティブプロンプト（任意）</summary>
@@ -484,7 +485,8 @@ const LS = {
   get(k, d){ try{ const v = localStorage.getItem("wanapp_" + k); return v === null ? d : JSON.parse(v); }catch(e){ return d; } },
   set(k, v){ try{ localStorage.setItem("wanapp_" + k, JSON.stringify(v)); }catch(e){} }
 };
-const IDENTITY = "The same woman from the source image, exact same face and identity, same hairstyle. Static camera.";
+const IDENTITY = "The same woman from the source image, exact same face and identity, same hairstyle.";
+const STATIC_CAMERA = "Static camera.";
 const COST_PER_SEC = 0.00037; // USD/sec (RTX 4090 serverless)
 // 為替: 起動時に無料FX APIから自動取得。失敗時はキャッシュ→手動値(初期155)。
 // 手動で入力欄を書き換えると手動上書きモードになり、自動取得ボタンで戻る。
@@ -568,7 +570,7 @@ let lastResultRec = null;      // 生成結果に対応する履歴レコード�
 let lastConcat = null;         // {prevId, newId, newBlob} 結合待ちの続き生成結果
 
 // ---------- 設定の保存・復元 ----------
-const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency"];
+const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency","staticCameraToggle"];
 function saveSettings(){
   const s = {};
   SETTING_IDS.forEach(id => { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; });
@@ -820,11 +822,14 @@ function buildFinalPrompt(){
     selectedLoras().forEach(l => trigs.push(l.trigger));
     trigs.forEach(t => { if (!p.toLowerCase().includes(t.toLowerCase().slice(0, 12))) p = p ? p + ", " + t : t; });
   }
-  if ($("identityToggle").checked && !p.startsWith("The same woman")) p = IDENTITY + (p ? " " + p : "");
+  if ($("identityToggle").checked && !p.startsWith("The same woman")){
+    const identity = IDENTITY + ($("staticCameraToggle").checked ? " " + STATIC_CAMERA : "");
+    p = identity + (p ? " " + p : "");
+  }
   return p;
 }
 function updateFinalPreview(){ $("finalPromptPreview").value = buildFinalPrompt(); }
-["prompt","identityToggle","triggerToggle"].forEach(id =>
+["prompt","identityToggle","staticCameraToggle","triggerToggle"].forEach(id =>
   $(id).addEventListener("input", updateFinalPreview));
 
 // ---------- RunPod API ----------
@@ -856,7 +861,7 @@ function collectSettings(){
   return {
     prompt: $("prompt").value,
     negative: $("negativePrompt").value,
-    identity: $("identityToggle").checked, trigger: $("triggerToggle").checked,
+    identity: $("identityToggle").checked, staticCamera: $("staticCameraToggle").checked, trigger: $("triggerToggle").checked,
     generic: $("genericToggle").checked,
     genericHigh: clampWeight($("genericHigh").value), genericLow: clampWeight($("genericLow").value),
     loras: selectedLoras().map(l => ({id:l.id, hw:l.hw, lw:l.lw})),
@@ -869,6 +874,7 @@ function applySettings(s, noScroll){
   $("prompt").value = legacyPromptText(s);
   $("negativePrompt").value = s.negative || "";
   $("identityToggle").checked = s.identity !== false;
+  $("staticCameraToggle").checked = s.staticCamera !== false; // 旧スロット・履歴は従来どおりON
   $("triggerToggle").checked = s.trigger !== false;
   $("genericToggle").checked = s.generic !== false;
   if (s.genericHigh !== undefined){ $("genericHigh").value = clampWeight(s.genericHigh).toFixed(2); $("genericLow").value = clampWeight(s.genericLow).toFixed(2); genericTouched = true; }
@@ -887,7 +893,7 @@ function applySettings(s, noScroll){
   mode = s.mode || "fast";
   [...$("modeSeg").children].forEach(x => x.classList.toggle("on", x.dataset.mode === mode));
   $("seed").value = s.seed || "";
-  syncGenericLabels(); updateResInfo(); updateFinalPreview();
+  syncGenericLabels(); updateResInfo(); updateFinalPreview(); saveSettings();
   if (!noScroll) window.scrollTo({top:0, behavior:"smooth"});
 }
 
