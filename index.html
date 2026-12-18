@@ -78,6 +78,14 @@ input[type=file]{display:none}
 .chip{padding:7px 10px;font-size:13px;border-radius:99px}
 #resultBox .row{flex-wrap:wrap}
 #resultBox .row>*{min-width:140px}
+#framePicker{display:none;position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.82);overflow:auto;padding:16px}
+#framePicker .box{max-width:560px;margin:0 auto;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px}
+#framePicker video{width:100%;border-radius:12px;background:#000;max-height:52vh}
+#framePicker input[type=range]{width:100%;accent-color:var(--accent);height:36px}
+#frameThumbs{display:flex;gap:6px;overflow-x:auto;padding:6px 0}
+#frameThumbs button{flex:0 0 auto;padding:2px;border:2px solid transparent;background:none}
+#frameThumbs button.on{border-color:var(--accent)}
+#frameThumbs img{height:72px;border-radius:8px;display:block}
 #continuationNote{display:none;margin-top:10px;padding:10px 12px;border:1px solid var(--accent2);border-radius:10px;background:var(--card2);font-size:13px}
 #sfxPanel input[type=range]{width:100%}
 #voiceSection audio{width:100%;margin:6px 0}
@@ -314,6 +322,20 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
   <p class="note" id="hiresNote"></p>
 </section>
 
+
+<div id="framePicker"><div class="box">
+  <h2 style="margin:0 0 6px;font-size:16px">↪ 続きの開始フレームを選ぶ</h2>
+  <p class="note">顔がはっきり映っているフレームを選ぶと、次の動画でも顔が安定します。既定は最終フレームです。</p>
+  <video id="frameVideo" muted playsinline preload="auto"></video>
+  <div class="sliderRow"><span>0秒</span><input type="range" id="frameSlider" min="0" max="1" step="0.05" value="1"><span id="frameTime">—</span></div>
+  <p class="note" style="margin:4px 0 0">最後の2秒（タップで選択）</p>
+  <div id="frameThumbs"></div>
+  <div class="row" style="flex-wrap:wrap">
+    <button id="frameLastBtn" style="flex:1;min-width:140px">最終フレームで開始</button>
+    <button id="frameUseBtn" class="btn-primary" style="flex:1;min-width:140px;width:auto;padding:11px 16px;font-size:15px">このフレームで開始</button>
+    <button id="frameCancelBtn" style="flex:1;min-width:100px">キャンセル</button>
+  </div>
+</div></div>
 
 <section id="sfxPanel">
   <h2>🔊 効果音を自動生成（MMAudio）</h2>
@@ -3544,7 +3566,8 @@ function updateContinuationNote(){
     "↪ 続き生成モード：" + (continuationSource.date
       ? new Date(continuationSource.date).toLocaleString("ja-JP") + " の動画"
       : "選択した動画") +
-    "の最終フレームを入力画像にしました。プロンプトや設定を編集して「キューに追加して生成」を押してください。完了後に前の動画と結合できます。";
+    "の" + (continuationSource.frameTime != null ? continuationSource.frameTime.toFixed(2) + "秒時点のフレーム" : "最終フレーム") +
+    "を入力画像にしました。プロンプトや設定を編集して「キューに追加して生成」を押してください。完了後に前の動画と結合できます。";
   box.style.display = "block";
 }
 function clearContinuationSource(){
@@ -3576,16 +3599,16 @@ async function videoDuration(video){
   });
   return isFinite(video.duration) ? video.duration : 0;
 }
-async function extractLastFrame(blob){
+async function extractFrameAt(blob, atSec){
   const { video, url } = await loadVideoMeta(blob);
   try{
     const duration = await videoDuration(video);
     if (!duration) throw new Error("動画の長さを取得できませんでした");
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("最終フレームへの移動がタイムアウトしました")), 10000);
+      const timer = setTimeout(() => reject(new Error("フレームへの移動がタイムアウトしました")), 10000);
       video.onseeked = () => { clearTimeout(timer); resolve(); };
-      video.onerror = () => { clearTimeout(timer); reject(new Error("最終フレームを取得できませんでした")); };
-      video.currentTime = Math.max(0, duration - 0.05);
+      video.onerror = () => { clearTimeout(timer); reject(new Error("フレームを取得できませんでした")); };
+      video.currentTime = Math.max(0, Math.min(atSec != null ? atSec : duration - 0.05, duration - 0.05));
     });
     const vw = video.videoWidth || 480, vh = video.videoHeight || 832;
     const scale = Math.min(1, 1024 / Math.max(vw, vh));
@@ -3602,16 +3625,110 @@ async function extractLastFrame(blob){
     URL.revokeObjectURL(url);
   }
 }
-async function startContinuation(blob, rec){
-  // 生成中でも続きをキューに追加できる（入力画像と設定は追加時点で固定される）
+
+async function extractLastFrame(blob){ return extractFrameAt(blob, null); }
+
+// フレーム選択UI（顔が綺麗なフレームを選んで続き生成できる）
+let framePickerState = null; // {blob, rec, url, duration}
+function closeFramePicker(){
+  const v = $("frameVideo"); v.pause(); v.removeAttribute("src"); v.load();
+  if (framePickerState && framePickerState.url) URL.revokeObjectURL(framePickerState.url);
+  framePickerState = null;
+  $("framePicker").style.display = "none";
+}
+function setFrameTime(t){
+  if (!framePickerState) return;
+  const dur = framePickerState.duration;
+  t = Math.max(0, Math.min(t, Math.max(0, dur - 0.05)));
+  framePickerState.time = t;
+  $("frameSlider").value = t;
+  $("frameTime").textContent = t.toFixed(2) + " / " + dur.toFixed(2) + "秒";
+  const v = $("frameVideo");
+  if (Math.abs(v.currentTime - t) > 0.03){ try{ v.currentTime = t; }catch(e){} }
+  document.querySelectorAll("#frameThumbs button").forEach(b => {
+    b.classList.toggle("on", Math.abs(parseFloat(b.dataset.t) - t) < 0.13);
+  });
+}
+async function openFramePicker(blob, rec){
+  closeFramePicker();
+  const url = URL.createObjectURL(blob);
+  framePickerState = { blob, rec, url, duration: 0, time: 0 };
+  $("framePicker").style.display = "block";
+  $("frameThumbs").innerHTML = '<span class="note">サムネイル作成中…</span>';
+  const v = $("frameVideo");
+  v.src = url;
   try{
-    const frame = await extractLastFrame(blob);
+    await new Promise((res, rej) => {
+      const timer = setTimeout(() => rej(new Error("動画の読み込みがタイムアウトしました")), 20000);
+      v.onloadedmetadata = () => { clearTimeout(timer); res(); };
+      v.onerror = () => { clearTimeout(timer); rej(new Error("動画を読み込めませんでした")); };
+    });
+    const dur = await videoDuration(v);
+    if (!dur) throw new Error("動画の長さを取得できませんでした");
+    if (!framePickerState) return; // キャンセル済み
+    framePickerState.duration = dur;
+    const slider = $("frameSlider");
+    slider.max = Math.max(0, dur - 0.05);
+    setFrameTime(dur - 0.05);
+    // 最後の2秒から8枚サムネイル（別video要素で作りプレビューを乱さない）
+    const tv = document.createElement("video");
+    tv.muted = true; tv.playsInline = true; tv.preload = "auto"; tv.src = url;
+    await new Promise(res => { tv.onloadedmetadata = res; tv.onerror = res; setTimeout(res, 5000); });
+    const start = Math.max(0, dur - 2.05), end = Math.max(0, dur - 0.05);
+    const thumbs = $("frameThumbs"); thumbs.innerHTML = "";
+    for (let i = 0; i < 8; i++){
+      if (!framePickerState) return;
+      const t = start + (end - start) * i / 7;
+      await new Promise(res => {
+        const timer = setTimeout(res, 3000);
+        tv.onseeked = () => { clearTimeout(timer); res(); };
+        try{ tv.currentTime = t; }catch(e){ clearTimeout(timer); res(); }
+      });
+      const c = document.createElement("canvas");
+      const vw = tv.videoWidth || 480, vh = tv.videoHeight || 832;
+      c.height = 144; c.width = Math.max(1, Math.round(144 * vw / vh));
+      c.getContext("2d").drawImage(tv, 0, 0, c.width, c.height);
+      const btn = document.createElement("button");
+      btn.dataset.t = t;
+      btn.innerHTML = '<img alt="' + t.toFixed(2) + '秒">';
+      btn.querySelector("img").src = c.toDataURL("image/jpeg", 0.7);
+      btn.addEventListener("click", () => setFrameTime(t));
+      thumbs.appendChild(btn);
+    }
+    setFrameTime(framePickerState.time);
+  }catch(e){
+    alert("フレーム選択の準備に失敗しました: " + (e && e.message ? e.message : e));
+    closeFramePicker();
+  }
+}
+$("frameSlider").addEventListener("input", e => setFrameTime(parseFloat(e.target.value)));
+$("frameCancelBtn").addEventListener("click", closeFramePicker);
+$("frameLastBtn").addEventListener("click", () => {
+  if (!framePickerState) return;
+  const { blob, rec } = framePickerState;
+  closeFramePicker();
+  startContinuation(blob, rec, null);
+});
+$("frameUseBtn").addEventListener("click", () => {
+  if (!framePickerState) return;
+  const { blob, rec, time } = framePickerState;
+  closeFramePicker();
+  startContinuation(blob, rec, time);
+});
+
+async function startContinuation(blob, rec, frameTime){
+  // 生成中でも続きをキューに追加できる（入力画像と設定は追加時点で固定される）
+  // frameTime未指定（undefined）ならフレーム選択UIを開く。null=最終フレーム、数値=その秒時点
+  if (frameTime === undefined){ openFramePicker(blob, rec); return; }
+  try{
+    const frame = await extractFrameAt(blob, frameTime);
     imageSelectionVersion++;
     imageData = { base64: frame.dataUrl.split(",")[1], w: frame.w, h: frame.h, thumb: frame.thumb };
     $("imgPreview").src = frame.dataUrl;
     $("imgPreviewWrap").style.display = "block";
     $("uploadLabel").textContent = "📷 画像を変更する";
-    $("imgInfo").textContent = "送信サイズ: " + frame.w + "×" + frame.h + "（元動画の最終フレーム・この端末内に保存済み）";
+    $("imgInfo").textContent = "送信サイズ: " + frame.w + "×" + frame.h + "（元動画の" +
+      (frameTime != null ? frameTime.toFixed(2) + "秒時点のフレーム" : "最終フレーム") + "・この端末内に保存済み）";
     persistInputImage(frame.dataUrl, imageData);
     // 元動画の設定を引き継ぐ（シードだけ新規にして動きが変わるようにする）
     if (rec && rec.settings) applySettings(rec.settings, true);
@@ -3621,7 +3738,7 @@ async function startContinuation(blob, rec){
       updateFinalPreview();
     }
     $("seed").value = "";
-    continuationSource = { id: rec && rec.id !== undefined ? rec.id : null, date: rec ? rec.date : null };
+    continuationSource = { id: rec && rec.id !== undefined ? rec.id : null, date: rec ? rec.date : null, frameTime: frameTime != null ? frameTime : null };
     continuationSourceBlob = blob;
     updateResInfo();
     updateContinuationNote();
