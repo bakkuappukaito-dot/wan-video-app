@@ -232,6 +232,18 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
     <button class="btn-small" id="clearImageBtn">画像を消す</button>
   </div>
   <p class="note">選んだ画像（縮小済み）はこの端末内にだけ保存され、再読み込みやアプリ復帰後も自動で復元されます。サーバーには保存されません。「画像を消す」を押すと端末内保存からも削除されます。</p>
+  <label class="switch"><input type="checkbox" id="faceAnchorToggle" checked><span>🪄 顔アンカー（続き生成で元の顔を裏で読み直す）</span></label>
+  <p class="note">続き生成のたびに、開始フレームに加えて大きく鮮明な顔の画像を参照として一緒に送り、顔の同一性を保ちます（フェイススワップのような貼り替えはしません）。参照は自動で最初の入力画像を使います。顔が大きく写った専用写真を選ぶとさらに安定します。</p>
+  <div class="stepperRow"><span>アンカー強さ</span><button type="button" class="stepBtn" data-step-target="faceAnchorStrength" data-step="-0.25" aria-label="アンカー強さを下げる">−</button><input type="number" class="weightInput" id="faceAnchorStrength" min="0.25" max="3" step="0.25" value="1.50" inputmode="decimal"><button type="button" class="stepBtn" data-step-target="faceAnchorStrength" data-step="0.25" aria-label="アンカー強さを上げる">＋</button></div>
+  <p class="note">強すぎると構図や服装まで参照に引っ張られることがあります。目安は1.0〜2.0です。</p>
+  <label class="uploadBtn" for="faceAnchorInput" id="faceAnchorLabel" style="padding:14px 10px">🪄 専用の顔写真を選ぶ（任意）</label>
+  <input type="file" id="faceAnchorInput" accept="image/*">
+  <div id="faceAnchorWrap" style="display:none;margin-top:8px">
+    <img id="faceAnchorPreview" alt="顔アンカー写真" style="max-width:140px;border-radius:12px">
+    <p class="note" id="faceAnchorInfo"></p>
+    <button class="btn-small" id="faceAnchorClearBtn">専用写真を消す（自動に戻す）</button>
+  </div>
+  <p class="note" id="faceAnchorStatus"></p>
 </section>
 
 <section id="promptSection">
@@ -626,7 +638,7 @@ let lastResultRec = null;      // 生成結果に対応する履歴レコード�
 let lastConcat = null;         // {prevId, newId, newBlob} 結合待ちの続き生成結果
 
 // ---------- 設定の保存・復元 ----------
-const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency","staticCameraToggle"];
+const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency","staticCameraToggle","faceAnchorToggle","faceAnchorStrength"];
 function saveSettings(){
   const s = {};
   SETTING_IDS.forEach(id => { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; });
@@ -797,6 +809,7 @@ $("imageInput").addEventListener("change", e => {
     $("imgInfo").textContent = "送信サイズ: " + w + "×" + h + "（長辺1024に縮小済み・この端末内に保存済み）";
     updateResInfo();
     persistInputImage(dataUrl, imageData);
+    rememberAutoAnchor(imageData); // 最初の入力画像を顔アンカー候補として保持
   };
   img.src = URL.createObjectURL(file);
 });
@@ -812,6 +825,110 @@ function clearImage(){
   deletePersistedInputImage();
 }
 $("clearImageBtn").addEventListener("click", clearImage);
+
+
+// ---------- 顔アンカー（参照画像による同一性維持） ----------
+// 続き生成のたびに、開始フレームとは別に大きく鮮明な顔の画像を
+// reference_image_base64 として送り、ワーカー側でCLIP visionの
+// image_2として開始フレームと平均化して条件付けする。
+// 参照は専用写真（任意）＞自動保持した最初の入力画像の順で使う。
+// どちらも端末内（IndexedDB inputImageストア）にだけ保存する。
+let faceAnchorDedicated = null; // {base64, thumb} 専用写真
+let faceAnchorAuto = null;      // {base64, thumb} 最初の入力画像
+function clampAnchorStrength(v){
+  const n = Number(v);
+  if (!isFinite(n)) return 1.5;
+  return Math.min(3, Math.max(0.25, Math.round(n * 100) / 100));
+}
+$("faceAnchorStrength").addEventListener("change", e => {
+  e.target.value = clampAnchorStrength(e.target.value).toFixed(2);
+});
+function updateFaceAnchorStatus(){
+  const el = $("faceAnchorStatus");
+  if (!$("faceAnchorToggle").checked){
+    el.textContent = "顔アンカーはOFFです。続き生成は開始フレームだけで生成します。";
+  }else if (faceAnchorDedicated){
+    el.textContent = "🪄 専用の顔写真をアンカーに使います。";
+  }else if (faceAnchorAuto){
+    el.textContent = "🪄 最初の入力画像を自動でアンカーに使います。";
+  }else{
+    el.textContent = "🪄 アンカー候補はまだありません。画像を選ぶと自動で保持します。";
+  }
+}
+$("faceAnchorToggle").addEventListener("change", updateFaceAnchorStatus);
+function rememberAutoAnchor(img){
+  if (!img || !img.base64) return;
+  faceAnchorAuto = { base64: img.base64, thumb: img.thumb || null };
+  updateFaceAnchorStatus();
+  idbTx("readwrite", store => store.put({
+    id: "faceAnchorAuto",
+    blob: dataUrlToBlob("data:image/jpeg;base64," + img.base64),
+    thumb: img.thumb || null, savedAt: Date.now()
+  }), IDB_IMAGE_STORE).catch(() => {});
+}
+function resolveFaceAnchor(isContinuation){
+  if (faceAnchorDedicated) return faceAnchorDedicated;
+  if (isContinuation && faceAnchorAuto) return faceAnchorAuto;
+  return null;
+}
+async function restoreFaceAnchor(){
+  try{
+    const ded = await idbTx("readonly", store => store.get("faceAnchor"), IDB_IMAGE_STORE);
+    if (ded && ded.blob && !faceAnchorDedicated){
+      faceAnchorDedicated = { base64: await blobToBase64(ded.blob), thumb: ded.thumb || null };
+      $("faceAnchorPreview").src = URL.createObjectURL(ded.blob);
+      $("faceAnchorWrap").style.display = "block";
+      $("faceAnchorInfo").textContent = "専用の顔写真（この端末内から復元済み）";
+      $("faceAnchorLabel").textContent = "🪄 専用の顔写真を変更する";
+    }
+  }catch(e){}
+  try{
+    const auto = await idbTx("readonly", store => store.get("faceAnchorAuto"), IDB_IMAGE_STORE);
+    if (auto && auto.blob && !faceAnchorAuto)
+      faceAnchorAuto = { base64: await blobToBase64(auto.blob), thumb: auto.thumb || null };
+  }catch(e){}
+  updateFaceAnchorStatus();
+}
+$("faceAnchorInput").addEventListener("change", e => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  const img = new Image();
+  img.onload = () => {
+    URL.revokeObjectURL(img.src);
+    const scale = Math.min(1, 1024 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.round(img.naturalWidth * scale), h = Math.round(img.naturalHeight * scale);
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    c.getContext("2d").drawImage(img, 0, 0, w, h);
+    const dataUrl = c.toDataURL("image/jpeg", 0.9);
+    const tc = document.createElement("canvas");
+    const ts = 96 / Math.max(w, h);
+    tc.width = Math.max(1, Math.round(w * ts)); tc.height = Math.max(1, Math.round(h * ts));
+    tc.getContext("2d").drawImage(c, 0, 0, tc.width, tc.height);
+    faceAnchorDedicated = { base64: dataUrl.split(",")[1], thumb: tc.toDataURL("image/jpeg", 0.7) };
+    $("faceAnchorPreview").src = dataUrl;
+    $("faceAnchorWrap").style.display = "block";
+    $("faceAnchorInfo").textContent = "専用の顔写真 " + w + "×" + h + "（この端末内に保存済み）";
+    $("faceAnchorLabel").textContent = "🪄 専用の顔写真を変更する";
+    updateFaceAnchorStatus();
+    idbTx("readwrite", store => store.put({
+      id: "faceAnchor",
+      blob: dataUrlToBlob(dataUrl),
+      thumb: faceAnchorDedicated.thumb, savedAt: Date.now()
+    }), IDB_IMAGE_STORE).catch(() => {});
+  };
+  img.onerror = () => { URL.revokeObjectURL(img.src); alert("顔写真を読み込めませんでした"); };
+  img.src = URL.createObjectURL(file);
+});
+$("faceAnchorClearBtn").addEventListener("click", async () => {
+  faceAnchorDedicated = null;
+  $("faceAnchorPreview").removeAttribute("src");
+  $("faceAnchorWrap").style.display = "none";
+  $("faceAnchorLabel").textContent = "🪄 専用の顔写真を選ぶ（任意）";
+  updateFaceAnchorStatus();
+  try{ await idbTx("readwrite", store => store.delete("faceAnchor"), IDB_IMAGE_STORE); }catch(e){}
+});
+
 
 // ---------- 解像度・秒数・モード ----------
 function computeDims(preset, img){
@@ -918,6 +1035,7 @@ function collectSettings(){
     prompt: $("prompt").value,
     negative: $("negativePrompt").value,
     identity: $("identityToggle").checked, staticCamera: $("staticCameraToggle").checked, trigger: $("triggerToggle").checked,
+    faceAnchor: $("faceAnchorToggle").checked, faceAnchorStrength: clampAnchorStrength($("faceAnchorStrength").value),
     generic: $("genericToggle").checked,
     genericHigh: clampWeight($("genericHigh").value), genericLow: clampWeight($("genericLow").value),
     loras: selectedLoras().map(l => ({id:l.id, hw:l.hw, lw:l.lw})),
@@ -931,6 +1049,8 @@ function applySettings(s, noScroll){
   $("negativePrompt").value = s.negative || "";
   $("identityToggle").checked = s.identity !== false;
   $("staticCameraToggle").checked = s.staticCamera !== false; // 旧スロット・履歴は従来どおりON
+  $("faceAnchorToggle").checked = s.faceAnchor !== false;
+  if (s.faceAnchorStrength !== undefined) $("faceAnchorStrength").value = clampAnchorStrength(s.faceAnchorStrength).toFixed(2);
   $("triggerToggle").checked = s.trigger !== false;
   $("genericToggle").checked = s.generic !== false;
   if (s.genericHigh !== undefined){ $("genericHigh").value = clampWeight(s.genericHigh).toFixed(2); $("genericLow").value = clampWeight(s.genericLow).toFixed(2); genericTouched = true; }
@@ -997,7 +1117,7 @@ function queueItemUrl(path, item){
 }
 function serializeQueueItem(item){
   const rec = Object.assign({}, item);
-  delete rec._imageBase64; delete rec._cancelling;
+  delete rec._imageBase64; delete rec._referenceBase64; delete rec._cancelling;
   return rec;
 }
 async function persistQueueItem(item){
@@ -1009,8 +1129,9 @@ async function persistQueueItem(item){
     try{
       const all = generationQueue.map(it => {
         const rec = serializeQueueItem(it);
-        delete rec.imageBlob; delete rec.continuationPrevBlob;
+        delete rec.imageBlob; delete rec.continuationPrevBlob; delete rec.referenceBlob;
         rec.imageBase64 = it._imageBase64 || null;
+      rec.referenceBase64 = it._referenceBase64 || null;
         return rec;
       });
       const text = JSON.stringify(all);
@@ -1041,6 +1162,11 @@ async function loadQueue(){
   }
   generationQueue = (items || []).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   for (const item of generationQueue){
+    if (item.referenceBase64 && !item.referenceBlob){
+      item._referenceBase64 = item.referenceBase64;
+      try{ item.referenceBlob = dataUrlToBlob("data:image/jpeg;base64," + item.referenceBase64); }catch(e){}
+      delete item.referenceBase64;
+    }
     if (item.imageBase64 && !item.imageBlob){
       item._imageBase64 = item.imageBase64;
       try{ item.imageBlob = dataUrlToBlob("data:image/jpeg;base64," + item.imageBase64); }catch(e){}
@@ -1336,6 +1462,13 @@ async function startGeneration(override){
     lora_pairs: pairs
   };
   if (settings.negative && settings.negative.trim()) input.negative_prompt = settings.negative.trim();
+  // 顔アンカー: 続き生成では既定ON。専用写真があれば通常生成でも使う。
+  const anchor = resolveFaceAnchor(!!continuationSource);
+  let referenceBlob = null;
+  if (settings.faceAnchor !== false && anchor){
+    input.reference_strength = clampAnchorStrength(settings.faceAnchorStrength);
+    referenceBlob = dataUrlToBlob("data:image/jpeg;base64," + anchor.base64);
+  }
 
   const item = {
     id: "q-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8),
@@ -1359,7 +1492,9 @@ async function startGeneration(override){
       thumb: imgSnapshot.thumb,
       continuationSourceId: continuationSource ? continuationSource.id : null,
       isContinuation: !!continuationSource,
-      continuationSourceDate: continuationSource ? continuationSource.date : null
+      continuationSourceDate: continuationSource ? continuationSource.date : null,
+      faceAnchor: !!referenceBlob,
+      faceAnchorStrength: referenceBlob ? input.reference_strength : null
     },
     input: input,
     imageBlob: dataUrlToBlob("data:image/jpeg;base64," + imgSnapshot.base64),
@@ -1367,6 +1502,7 @@ async function startGeneration(override){
     thumb: imgSnapshot.thumb,
     continuationSource: continuationSource ? Object.assign({}, continuationSource) : null,
     continuationPrevBlob: continuationSourceBlob || null,
+    referenceBlob: referenceBlob,
     error: null, videoId: null, execSec: null, costUSD: null
   };
   generationQueue.push(item);
@@ -1410,6 +1546,11 @@ async function submitQueueItem(item){
     item._imageBase64 = imageBase64;
     item.balanceBefore = await fetchBalance();
     const input = Object.assign({}, item.input, { image_base64: imageBase64 });
+    if (item.referenceBlob){
+      input.reference_image_base64 = item._referenceBase64 ||
+        await blobToBase64(item.referenceBlob);
+      item._referenceBase64 = input.reference_image_base64;
+    }
     const res = await fetch(queueItemUrl("/run", item), {
       method:"POST", headers: rpHeaders(), body: JSON.stringify({ input })
     });
@@ -3755,6 +3896,8 @@ async function startContinuation(blob, rec, frameTime){
   // frameTime未指定（undefined）ならフレーム選択UIを開く。null=最終フレーム、数値=その秒時点
   if (frameTime === undefined){ openFramePicker(blob, rec); return; }
   try{
+    // 上書き前に今の入力画像（元の顔）をアンカー候補として保持する
+    if (imageData && !faceAnchorAuto) rememberAutoAnchor(imageData);
     const frame = await extractFrameAt(blob, frameTime);
     imageSelectionVersion++;
     imageData = { base64: frame.dataUrl.split(",")[1], w: frame.w, h: frame.h, thumb: frame.thumb };
@@ -3986,6 +4129,7 @@ updateFinalPreview();
 renderSlots();
 renderVideoHistory();
 restoreInputImage();
+restoreFaceAnchor(); // 顔アンカー写真（専用・自動）を復元する
 restoreVoice(); // 参照音声・生成済みの声を復元する
 loadTrainedVoices(); // 学習済み声の一覧を復元する
 initFx();
