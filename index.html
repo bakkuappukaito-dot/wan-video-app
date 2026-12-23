@@ -1334,6 +1334,7 @@ function renderQueue(){
               newId: item.videoId, newBlob: blob
             };
             lastResultBlob = blob;
+            await persistLastConcat();
             $("concatBtn").style.display = "block";
             $("resultBox").style.display = "block"; openSection("resultBox");
             concatContinuation();
@@ -1493,6 +1494,7 @@ async function startGeneration(override){
       continuationSourceId: continuationSource ? continuationSource.id : null,
       isContinuation: !!continuationSource,
       continuationSourceDate: continuationSource ? continuationSource.date : null,
+      continuationPrevBlob: continuationSourceBlob || null,
       faceAnchor: !!referenceBlob,
       faceAnchorStrength: referenceBlob ? input.reference_strength : null
     },
@@ -1694,13 +1696,16 @@ async function finishQueueItem(item, data){
   });
   updateSfxTargetOptions();
   const wasContinuation = !!(item.meta && (item.meta.isContinuation || item.meta.continuationSourceId));
-  if (wasContinuation && ((item.meta.continuationSourceId !== null && item.meta.continuationSourceId !== undefined) || item.continuationPrevBlob)){
+  if (wasContinuation){
     lastConcat = {
       prevId: item.meta.continuationSourceId, prevBlob: item.continuationPrevBlob || null,
       newId: savedId, newBlob: videoBlob
     };
+    await persistLastConcat(); // 再読み込み・バックグラウンド復帰後も結合できるようにする
     $("concatBtn").style.display = "block";
-    $("concatStatus").textContent = "↪ 続きの生成が完了しました。「前の動画と結合」で1本につなげられます。";
+    $("concatStatus").textContent = item.continuationPrevBlob
+      ? "↪ 続きの生成が完了しました。「前の動画と結合」で1本につなげられます（前の動画は結合用コピーを使うので、履歴から消しても大丈夫です）。"
+      : "↪ 続きの生成が完了しました。ただし前の動画のコピーが無いため、履歴に前の動画が残っている場合だけ結合できます。続き動画自体は履歴に保存済みです。";
   }else{
     lastConcat = null;
     $("concatBtn").style.display = "none";
@@ -1761,7 +1766,7 @@ $("slotSave").addEventListener("click", () => {
 
 // ---------- 動画履歴（IndexedDB） ----------
 // mp4本体はlocalStorageに入らないためIndexedDBに保存する。動画はこの端末内のみ。
-const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "inputImage", IDB_VOICE_STORE = "voice", IDB_QUEUE_STORE = "queue", IDB_TRAINED_STORE = "trainedVoices";
+const IDB_NAME = "wan-video-app", IDB_STORE = "videos", IDB_IMAGE_STORE = "inputImage", IDB_VOICE_STORE = "voice", IDB_QUEUE_STORE = "queue", IDB_TRAINED_STORE = "trainedVoices", IDB_CONT_STORE = "continuation";
 let idbPromise = null;
 const activeVideoUrls = new Map();
 let lastResultBlob = null;
@@ -1803,7 +1808,7 @@ function idbOpen(){
   if (!window.indexedDB) return Promise.reject(new Error("IndexedDBが使えません"));
   if (idbPromise) return idbPromise;
   idbPromise = new Promise((resolve, reject) => {
-    const req = indexedDB.open(IDB_NAME, 5); // v5: trainedVoicesストア追加（既存ストアは保持）
+    const req = indexedDB.open(IDB_NAME, 6); // v6: continuationストア追加（既存ストアは保持）
     req.onupgradeneeded = () => {
       const db = req.result;
       if (!db.objectStoreNames.contains(IDB_STORE)){
@@ -1821,6 +1826,9 @@ function idbOpen(){
       }
       if (!db.objectStoreNames.contains(IDB_TRAINED_STORE)){
         db.createObjectStore(IDB_TRAINED_STORE, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(IDB_CONT_STORE)){
+        db.createObjectStore(IDB_CONT_STORE, { keyPath: "id" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -1951,7 +1959,9 @@ async function saveVideoHistory(blob, costUSD, execSec, metaOverride, settingsOv
     thumb: meta.thumb || null,
     settings: meta.settings || settingsForHistory || null,
     isContinuation: !!(meta.isContinuation || meta.continuationSourceId),
-    continuationSourceId: meta.continuationSourceId || null
+    continuationSourceId: meta.continuationSourceId || null,
+    // 元動画が履歴から消えても結合できるよう、続き動画側にもコピーを保持する
+    continuationPrevBlob: meta.continuationPrevBlob || null
   };
   try{
     const newId = await idbAdd(rec);
@@ -2006,7 +2016,7 @@ async function renderVideoHistory(){
   voiceHistoryRecords = records;
   updateVoiceTargetOptions();
   updateSfxTargetOptions();
-  const total = records.reduce((sum, r) => sum + (r.size || (r.blob ? r.blob.size : 0)), 0);
+  const total = records.reduce((sum, r) => sum + (r.size || (r.blob ? r.blob.size : 0)) + (r.continuationPrevBlob ? r.continuationPrevBlob.size : 0), 0); // 結合用コピー分も含める
   updateStorageInfo(records.length, total);
   const favRecords = records.filter(r => r.favorite);
   $("favCount").textContent = "（" + favRecords.length + "本）";
@@ -2038,6 +2048,8 @@ async function renderVideoHistory(){
          '<button class="btn-small sfxBtn">🔊 効果音を自動生成</button>' +
         '<button class="btn-small voiceBtn">🎙 声をつける</button>' +
         '<button class="btn-small continueBtn">↪ 続きを作る</button>' +
+        ((rec.isContinuation || rec.continuationPrevBlob || rec.continuationSourceId)
+          ? '<button class="btn-small concatHistBtn">🔗 前と結合</button>' : '') +
         '<button class="btn-small restoreBtn">設定を復元</button>' +
         '<button class="btn-small delBtn">削除</button>' +
       '</div>';
@@ -2087,6 +2099,17 @@ async function renderVideoHistory(){
     div.querySelector(".voiceBtn").addEventListener("click", () => {
       if (!rec.blob){ alert("動画データが見つかりません"); return; }
       openVoiceAttach(rec.blob, rec);
+    });
+    const concatHistBtn = div.querySelector(".concatHistBtn");
+    if (concatHistBtn) concatHistBtn.addEventListener("click", async () => {
+      if (!rec.blob){ alert("動画データが見つかりません"); return; }
+      lastConcat = { prevId: rec.continuationSourceId || null,
+        prevBlob: rec.continuationPrevBlob || null, newId: rec.id, newBlob: rec.blob };
+      lastResultBlob = rec.blob;
+      await persistLastConcat();
+      $("concatBtn").style.display = "block";
+      $("resultBox").style.display = "block"; openSection("resultBox");
+      concatContinuation();
     });
     div.querySelector(".continueBtn").addEventListener("click", () => {
       if (!rec.blob){ alert("動画データが見つかりません"); return; }
@@ -2404,6 +2427,7 @@ async function mergeAudioToVideo(opts){
       settings: base.settings || lastSettings || null
     });
     delete rec.id;
+    delete rec.continuationPrevBlob;
     try{
       await idbAdd(rec);
       await renderVideoHistory();
@@ -3749,6 +3773,56 @@ function clearContinuationSource(){
   continuationSource = null;
   continuationSourceBlob = null;
   updateContinuationNote();
+  deleteContinuationRecord("pending");
+}
+// 結合用コピーの永続化: 履歴の元動画が消えても結合できるよう、
+// 続き生成の開始時点で元動画Blobを専用ストアへ複製する。
+async function saveContinuationRecord(id, rec){
+  try{ await idbTx("readwrite", store => store.put(Object.assign({ id: id, savedAt: Date.now() }, rec)), IDB_CONT_STORE); return true; }
+  catch(e){ return false; }
+}
+async function loadContinuationRecord(id){
+  try{ return await idbTx("readonly", store => store.get(id), IDB_CONT_STORE); }catch(e){ return null; }
+}
+async function deleteContinuationRecord(id){
+  try{ await idbTx("readwrite", store => store.delete(id), IDB_CONT_STORE); }catch(e){}
+}
+async function restorePendingContinuation(){
+  if (continuationSource) return;
+  const rec = await loadContinuationRecord("pending");
+  if (!rec || !rec.blob) return;
+  continuationSource = { id: rec.sourceId !== undefined ? rec.sourceId : null,
+    date: rec.date || null, frameTime: rec.frameTime !== undefined ? rec.frameTime : null };
+  continuationSourceBlob = rec.blob;
+  updateContinuationNote();
+}
+async function persistLastConcat(){
+  if (!lastConcat) return;
+  await saveContinuationRecord("lastConcat", {
+    prevId: lastConcat.prevId !== undefined ? lastConcat.prevId : null,
+    prevBlob: lastConcat.prevBlob || null, prevThumb: lastConcat.prevThumb || null,
+    prevHasAudio: !!lastConcat.prevHasAudio,
+    newId: lastConcat.newId !== undefined ? lastConcat.newId : null,
+    newBlob: lastConcat.newBlob || null
+  });
+}
+async function restoreLastConcat(){
+  if (lastConcat) return;
+  const rec = await loadContinuationRecord("lastConcat");
+  if (!rec || !rec.newBlob) return;
+  lastConcat = { prevId: rec.prevId, prevBlob: rec.prevBlob || null,
+    prevThumb: rec.prevThumb || null, prevHasAudio: !!rec.prevHasAudio,
+    newId: rec.newId, newBlob: rec.newBlob };
+  lastResultBlob = rec.newBlob;
+  const url = URL.createObjectURL(rec.newBlob);
+  $("resultVideo").src = url;
+  $("downloadLink").href = url;
+  $("downloadLink").download = "wan-continuation.mp4";
+  $("resultBox").style.display = "block";
+  $("concatBtn").style.display = "block";
+  $("concatStatus").textContent = rec.prevBlob
+    ? "↪ 結合待ちの続き動画を復元しました。「前の動画と結合」で1本につなげられます（前の動画は結合用コピーから使います）。"
+    : "↪ 結合待ちの続き動画を復元しました。ただし前の動画のコピーが無いため、履歴に前の動画が残っている場合だけ結合できます。";
 }
 $("continuationCancelBtn").addEventListener("click", clearContinuationSource);
 
@@ -3917,6 +3991,13 @@ async function startContinuation(blob, rec, frameTime){
     $("seed").value = "";
     continuationSource = { id: rec && rec.id !== undefined ? rec.id : null, date: rec ? rec.date : null, frameTime: frameTime != null ? frameTime : null };
     continuationSourceBlob = blob;
+    // 履歴の元動画が後で消えても結合できるよう、この時点でコピーを保存する
+    const savedCopy = await saveContinuationRecord("pending", {
+      blob: blob, sourceId: continuationSource.id, date: continuationSource.date,
+      frameTime: continuationSource.frameTime,
+      thumb: rec ? (rec.thumb || null) : null, hasAudio: !!(rec && rec.hasAudio)
+    });
+    if (!savedCopy) alert("⚠ 結合用の元動画コピーを端末に保存できませんでした。履歴の元動画を消すと結合できなくなる可能性があります。");
     updateResInfo();
     updateContinuationNote();
     $("uploadLabel").scrollIntoView({ behavior: "smooth" });
@@ -3939,11 +4020,30 @@ async function concatContinuation(){
   let actx = null;
   try{
     status("前の動画を読み込み中…");
-    let prevRec = lastConcat.prevId !== null && lastConcat.prevId !== undefined
-      ? await idbGet(lastConcat.prevId).catch(() => null) : null;
-    if ((!prevRec || !prevRec.blob) && lastConcat.prevBlob)
-      prevRec = { blob: lastConcat.prevBlob, thumb: null, hasAudio: false };
-    if (!prevRec || !prevRec.blob) throw new Error("前の動画が履歴に見つかりません（削除された可能性があります）");
+    // 結合用コピーを優先する（履歴の元動画が消えていても結合できる）
+    let prevRec = lastConcat.prevBlob
+      ? { blob: lastConcat.prevBlob, thumb: lastConcat.prevThumb || null, hasAudio: !!lastConcat.prevHasAudio }
+      : null;
+    if (!prevRec && lastConcat.prevId !== null && lastConcat.prevId !== undefined)
+      prevRec = await idbGet(lastConcat.prevId).catch(() => null);
+    if (!prevRec || !prevRec.blob){
+      // 前の動画が無い場合は、続き動画だけでも履歴に残して知らせる
+      let aloneId = lastConcat.newId;
+      if ((aloneId === null || aloneId === undefined) && lastConcat.newBlob){
+        try{
+          aloneId = await idbAdd({ date: new Date().toISOString(), blob: lastConcat.newBlob,
+            size: lastConcat.newBlob.size, isContinuation: true, favorite: false,
+            prompt: "", promptText: "", loras: [], settings: lastSettings || null });
+          await renderVideoHistory();
+        }catch(e){}
+      }
+      status("⚠ 前の動画が見つかりません（履歴から削除され、結合用コピーもありません）。結合はできませんが、続き動画自体は" +
+        (aloneId ? "履歴に保存されています。" : "この画面からダウンロードできます。"));
+      btn.style.display = "none";
+      lastConcat = null;
+      await deleteContinuationRecord("lastConcat");
+      return;
+    }
     const newRec = lastConcat.newId !== null && lastConcat.newId !== undefined
       ? await idbGet(lastConcat.newId).catch(() => null) : null;
 
@@ -4048,6 +4148,7 @@ async function concatContinuation(){
     $("resultBox").style.display = "block"; openSection("resultBox");
     lastConcat = null;
     btn.style.display = "none";
+    await deleteContinuationRecord("lastConcat");
     status("✅ 結合完了しました（" + ext + " / " + fmtBytes(outBlob.size) + "）。" +
       (mergedId ? "履歴にも「🔗結合済み」として保存しました。" : "履歴保存は失敗したのでダウンロードして保管してください。") +
       "さらに「続きを作る」で伸ばせます。");
@@ -4130,6 +4231,8 @@ renderSlots();
 renderVideoHistory();
 restoreInputImage();
 restoreFaceAnchor(); // 顔アンカー写真（専用・自動）を復元する
+restorePendingContinuation(); // 続き生成モード（結合用コピー含む）を復元する
+restoreLastConcat(); // 結合待ちの続き動画を復元する
 restoreVoice(); // 参照音声・生成済みの声を復元する
 loadTrainedVoices(); // 学習済み声の一覧を復元する
 initFx();
