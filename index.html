@@ -204,6 +204,9 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
     <p class="note">キーはこのスマホのブラウザ内（localStorage）にだけ保存されます。サーバーには送られません。</p>
     <label>エンドポイントID（動画用）</label>
     <input type="text" id="endpointId" value="u50uv5opyf4vy2">
+    <label>MiniMax H3用エンドポイントID</label>
+    <input type="text" id="minimaxEndpointId" value="" placeholder="MiniMax H3用（未設定ならH3は使えません）">
+    <p class="note">MiniMax H3（音声同時生成・参照画像で同一性維持）用です。未設定のままH3を選ぶと送信しません。</p>
     <label>メディア用エンドポイントID</label>
     <input type="text" id="mediaEndpointId" value="icso28ihzb2oj6" placeholder="声クローン／効果音／声学習用">
     <p class="note">声クローン／効果音／声学習用です。未設定だとこれらの機能は使えません（動画生成は上のエンドポイントIDを使います）。</p>
@@ -220,6 +223,18 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
     <label class="switch"><input type="checkbox" id="clearImageAfter"><span>生成後に入力画像を消す（プライバシー）</span></label>
     <p class="note">既定では生成後も画像を保持します。オンにすると生成完了時に画面と端末内保存の両方から消します。</p>
   </details>
+</section>
+
+<section id="modelSection">
+  <h2>0. モデル</h2>
+  <label>生成モデル</label>
+  <select id="genModel">
+    <option value="wan">Wan 2.2（LoRA豊富・顔アンカー）</option>
+    <option value="minimax_i2v">MiniMax H3 I2V（音声付き・続き生成向き）</option>
+    <option value="minimax_ref">MiniMax H3 参照（音声付き・顔の同一性重視）</option>
+  </select>
+  <p class="note" id="genModelNote">Wan 2.2: 既存のLoRA・顔アンカーが使えます。MiniMax H3: 音声も同時生成。参照モードは入力画像と顔アンカー写真を参照して同一性を保ちます（Wan用LoRAは使えません。H3用NSFW LoRAが自動で付きます）。H3は768px短辺・最大15秒・24fpsです。</p>
+  <label class="switch"><input type="checkbox" id="minimaxTurbo"><span>H3 Turbo（高速・8ステップ。参照の効きは弱くなります）</span></label>
 </section>
 
 <section id="imageSection">
@@ -638,7 +653,7 @@ let lastResultRec = null;      // 生成結果に対応する履歴レコード�
 let lastConcat = null;         // {prevId, newId, newBlob} 結合待ちの続き生成結果
 
 // ---------- 設定の保存・復元 ----------
-const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency","staticCameraToggle","faceAnchorToggle","faceAnchorStrength"];
+const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","minimaxEndpointId","genModel","minimaxTurbo","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency","staticCameraToggle","faceAnchorToggle","faceAnchorStrength"];
 function saveSettings(){
   const s = {};
   SETTING_IDS.forEach(id => { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; });
@@ -1040,6 +1055,7 @@ function collectSettings(){
     genericHigh: clampWeight($("genericHigh").value), genericLow: clampWeight($("genericLow").value),
     loras: selectedLoras().map(l => ({id:l.id, hw:l.hw, lw:l.lw})),
     resPreset, seconds: Number($("seconds").value), mode,
+    genModel: $("genModel").value, minimaxTurbo: $("minimaxTurbo").checked,
     seed: $("seed").value
   };
 }
@@ -1067,6 +1083,8 @@ function applySettings(s, noScroll){
   [...$("resSeg").children].forEach(x => x.classList.toggle("on", Number(x.dataset.res) === resPreset));
   $("seconds").value = s.seconds || 5; $("secVal").textContent = $("seconds").value;
   mode = s.mode || "fast";
+  if (s.genModel) $("genModel").value = s.genModel;
+  $("minimaxTurbo").checked = !!s.minimaxTurbo;
   [...$("modeSeg").children].forEach(x => x.classList.toggle("on", x.dataset.mode === mode));
   $("seed").value = s.seed || "";
   syncGenericLabels(); updateResInfo(); updateFinalPreview(); saveSettings();
@@ -1453,7 +1471,26 @@ async function startGeneration(override){
     const l = LORAS.find(x => x.id === sel.id);
     if (l) pairs.push({ high:l.high, low:l.low, high_weight:sel.hw, low_weight:sel.lw });
   });
-  const input = {
+  const genModel = settings.genModel || "wan";
+  const isH3 = genModel.indexOf("minimax") === 0;
+  if (isH3 && !$("minimaxEndpointId").value.trim()){
+    alert("MiniMax H3用エンドポイントIDが未設定です。設定で入力してください（Wan用には送信しません）");
+    $("settingsDetails").open = true; return;
+  }
+  // H3は32の倍数・768短辺上限。Wan dimsを流用して丸める
+  const r32 = v => Math.max(32, Math.round(v / 32) * 32);
+  const h3dims = { width: r32(Math.min(dims.width, 1344)), height: r32(Math.min(dims.height, 1344)) };
+  const input = isH3 ? {
+    model: "minimax_h3",
+    mode: genModel === "minimax_ref" ? "ref" : "i2v",
+    prompt: prompt + (genModel === "minimax_ref" ? " The woman in <Picture 1> is the same person throughout, exact same face and identity." : ""),
+    width: h3dims.width, height: h3dims.height,
+    seconds: Math.min(settings.seconds, 15),
+    steps: settings.minimaxTurbo ? 8 : 20,
+    turbo: !!settings.minimaxTurbo,
+    nsfw_lora: true, nsfw_strength: 0.7,
+    seed
+  } : {
     prompt,
     width: dims.width, height: dims.height,
     length: settings.seconds * 16 + 1,
@@ -1462,20 +1499,21 @@ async function startGeneration(override){
     seed,
     lora_pairs: pairs
   };
-  if (settings.negative && settings.negative.trim()) input.negative_prompt = settings.negative.trim();
-  // 顔アンカー: 続き生成では既定ON。専用写真があれば通常生成でも使う。
+  if (!isH3 && settings.negative && settings.negative.trim()) input.negative_prompt = settings.negative.trim();
+  // 顔アンカー: WanではCLIP参照、H3参照モードでは顔写真として送る。
   const anchor = resolveFaceAnchor(!!continuationSource);
   let referenceBlob = null;
-  if (settings.faceAnchor !== false && anchor){
-    input.reference_strength = clampAnchorStrength(settings.faceAnchorStrength);
+  if (settings.faceAnchor !== false && anchor && (!isH3 || genModel === "minimax_ref")){
+    if (!isH3) input.reference_strength = clampAnchorStrength(settings.faceAnchorStrength);
     referenceBlob = dataUrlToBlob("data:image/jpeg;base64," + anchor.base64);
   }
+  const targetEndpoint = isH3 ? $("minimaxEndpointId").value.trim() : $("endpointId").value.trim();
 
   const item = {
     id: "q-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8),
     createdAt: Date.now(),
     status: "waiting", jobId: null,
-    endpoint: $("endpointId").value.trim(),
+    endpoint: targetEndpoint,
     submitTime: null, progressStart: null,
     autoCancelMinutes: Number($("autoCancelMin").value || 5),
     balanceBefore: null,
@@ -1495,6 +1533,7 @@ async function startGeneration(override){
       isContinuation: !!continuationSource,
       continuationSourceDate: continuationSource ? continuationSource.date : null,
       continuationPrevBlob: continuationSourceBlob || null,
+      genModel: genModel,
       faceAnchor: !!referenceBlob,
       faceAnchorStrength: referenceBlob ? input.reference_strength : null
     },
