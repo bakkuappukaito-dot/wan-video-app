@@ -1343,12 +1343,13 @@ function renderQueue(){
           document.body.appendChild(a); a.click(); a.remove();
           setTimeout(() => URL.revokeObjectURL(url), 10000);
         });
-        if (item.meta && (item.meta.isContinuation || item.meta.continuationSourceId))
+        if (item.continuationPrevBlob || (item.meta && (item.meta.isContinuation || item.meta.continuationSourceId || item.meta.continuationPrevBlob)))
           addBtn("🔗 前と結合", async () => {
             const blob = await getQueueResultBlob(item);
             if (!blob){ alert("動画が見つかりません"); return; }
             lastConcat = {
-              prevId: item.meta.continuationSourceId, prevBlob: item.continuationPrevBlob || null,
+              prevId: item.meta ? item.meta.continuationSourceId : null,
+              prevBlob: item.continuationPrevBlob || (item.meta && item.meta.continuationPrevBlob) || null,
               newId: item.videoId, newBlob: blob
             };
             lastResultBlob = blob;
@@ -1550,7 +1551,10 @@ async function startGeneration(override){
   lastSettings = settings;
   const saved = await persistQueueItem(item);
   if (!saved) showError("⚠ キューを端末に保存できませんでした。このページを開いている間は生成できますが、再読み込みすると待機中の項目が消える可能性があります。");
-  clearContinuationSource();
+  // 続き生成モードは解除しない。同じ元動画から2本目・3本目を作っても
+  // それぞれが「続き」として記録され、各自の結合用コピー（item.continuationPrevBlob /
+  // 履歴のcontinuationPrevBlob）で独立に前と結合できる。終了は「続き生成をやめる」
+  // ボタンか、入力画像を手動で変えたとき。
   renderQueue(); updateQueueStatusBox();
   openSection("queueSection"); $("queueSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
   processQueue();
@@ -1710,6 +1714,9 @@ async function finishQueueItem(item, data){
 
   pendingMeta = item.meta;
   lastSettings = item.settings;
+  // 各続き動画が自分の結合用コピーを持つよう、キュー項目側のコピーを履歴保存へ確実に渡す
+  if (item.meta && !item.meta.continuationPrevBlob && item.continuationPrevBlob)
+    item.meta.continuationPrevBlob = item.continuationPrevBlob;
   const savedId = await saveVideoHistory(videoBlob, costUSD, item.execSec, item.meta, item.settings);
   item.videoId = savedId;
   if (!savedId) addHistory(item.settings, item.thumb);
@@ -1737,12 +1744,13 @@ async function finishQueueItem(item, data){
   const wasContinuation = !!(item.meta && (item.meta.isContinuation || item.meta.continuationSourceId));
   if (wasContinuation){
     lastConcat = {
-      prevId: item.meta.continuationSourceId, prevBlob: item.continuationPrevBlob || null,
+      prevId: item.meta.continuationSourceId,
+      prevBlob: item.continuationPrevBlob || item.meta.continuationPrevBlob || null,
       newId: savedId, newBlob: videoBlob
     };
     await persistLastConcat(); // 再読み込み・バックグラウンド復帰後も結合できるようにする
     $("concatBtn").style.display = "block";
-    $("concatStatus").textContent = item.continuationPrevBlob
+    $("concatStatus").textContent = lastConcat.prevBlob
       ? "↪ 続きの生成が完了しました。「前の動画と結合」で1本につなげられます（前の動画は結合用コピーを使うので、履歴から消しても大丈夫です）。"
       : "↪ 続きの生成が完了しました。ただし前の動画のコピーが無いため、履歴に前の動画が残っている場合だけ結合できます。続き動画自体は履歴に保存済みです。";
   }else{
@@ -3805,7 +3813,7 @@ function updateContinuationNote(){
       ? new Date(continuationSource.date).toLocaleString("ja-JP") + " の動画"
       : "選択した動画") +
     "の" + (continuationSource.frameTime != null ? continuationSource.frameTime.toFixed(2) + "秒時点のフレーム" : "最終フレーム") +
-    "を入力画像にしました。プロンプトや設定を編集して「キューに追加して生成」を押してください。完了後に前の動画と結合できます。";
+    "を入力画像にしました。プロンプトや設定を編集して「キューに追加して生成」を押してください。同じ元動画から何本作っても、それぞれ完了後に前の動画と結合できます。終わったら「続き生成をやめる」を押してください。";
   box.style.display = "block";
 }
 function clearContinuationSource(){
@@ -4164,6 +4172,9 @@ async function concatContinuation(){
       width: canvas.width, height: canvas.height,
       seconds: Math.round(total),
       isMerged: true, isContinuation: false,
+      // 結合済み動画に古い結合用コピーを持ち越さない（誤って再度「前と結合」が出る・容量を食うため）。
+      // この結合済み動画から続きを作れば、その時点で結合済み全体が新しい前動画コピーになる。
+      continuationSourceId: null, continuationPrevBlob: null,
       mergedFrom: [lastConcat.prevId, lastConcat.newId],
       hasAudio: !!(prevRec.hasAudio || (newRec && newRec.hasAudio)),
       thumb: prevRec.thumb || base.thumb || null,
