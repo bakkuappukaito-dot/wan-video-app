@@ -651,6 +651,24 @@ let continuationSource = null; // {id, date} 次の生成が「続き」の場�
 let continuationSourceBlob = null; // 履歴IDが無い場合の元動画（メモリ内のみ）
 let lastResultRec = null;      // 生成結果に対応する履歴レコード（保存できた場合）
 let lastConcat = null;         // {prevId, newId, newBlob} 結合待ちの続き生成結果
+// 続き情報は保存経路によって置き場所が違う（履歴rec直下 / キューitem直下 /
+// item.meta内 / item.continuationSource / 旧形式）。どれか1つでも残っていれば
+// 「前と結合」を出せるよう、ここで一元的に拾う。Blobでない値（localStorage
+// フォールバックでJSON化された {} 等）はコピーとして扱わない。
+function continuationInfo(obj){
+  if (!obj || typeof obj !== "object") return { isContinuation:false, prevId:null, prevBlob:null };
+  const meta = (obj.meta && typeof obj.meta === "object") ? obj.meta : {};
+  const src = (obj.continuationSource && typeof obj.continuationSource === "object") ? obj.continuationSource
+    : (meta.continuationSource && typeof meta.continuationSource === "object") ? meta.continuationSource : null;
+  const blobOf = v => (typeof Blob !== "undefined" && v instanceof Blob && v.size > 0) ? v : null;
+  const prevBlob = blobOf(obj.continuationPrevBlob) || blobOf(meta.continuationPrevBlob) || null;
+  let prevId = null;
+  for (const v of [obj.continuationSourceId, meta.continuationSourceId, src ? src.id : null, obj.prevId, meta.prevId]){
+    if (v !== null && v !== undefined && v !== ""){ prevId = v; break; }
+  }
+  const isContinuation = !!(obj.isContinuation || meta.isContinuation || prevBlob || prevId !== null || src);
+  return { isContinuation, prevId, prevBlob };
+}
 
 // ---------- 設定の保存・復元 ----------
 const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","minimaxEndpointId","genModel","minimaxTurbo","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency","staticCameraToggle","faceAnchorToggle","faceAnchorStrength"];
@@ -1148,6 +1166,7 @@ async function persistQueueItem(item){
       const all = generationQueue.map(it => {
         const rec = serializeQueueItem(it);
         delete rec.imageBlob; delete rec.continuationPrevBlob; delete rec.referenceBlob;
+        if (rec.meta) rec.meta = Object.assign({}, rec.meta, { continuationPrevBlob: null }); // BlobをJSON化すると {} になり結合が壊れる
         rec.imageBase64 = it._imageBase64 || null;
       rec.referenceBase64 = it._referenceBase64 || null;
         return rec;
@@ -1189,6 +1208,17 @@ async function loadQueue(){
       item._imageBase64 = item.imageBase64;
       try{ item.imageBlob = dataUrlToBlob("data:image/jpeg;base64," + item.imageBase64); }catch(e){}
       delete item.imageBase64;
+    }
+    // 続き情報の正規化: 旧形式・フォールバック保存でも結合ボタンが出るよう meta へ寄せる
+    const ci = continuationInfo(item);
+    if (ci.isContinuation){
+      item.meta = item.meta || {};
+      item.meta.isContinuation = true;
+      if (item.meta.continuationSourceId === null || item.meta.continuationSourceId === undefined)
+        item.meta.continuationSourceId = ci.prevId;
+      if (!item.continuationPrevBlob && ci.prevBlob) item.continuationPrevBlob = ci.prevBlob;
+      if (item.meta.continuationPrevBlob && !(item.meta.continuationPrevBlob instanceof Blob))
+        item.meta.continuationPrevBlob = ci.prevBlob;
     }
     if (item.status === "submitting" && !item.jobId) item.status = "waiting";
     if ((item.status === "queued" || item.status === "running") && !item.jobId) item.status = "waiting";
@@ -1343,13 +1373,13 @@ function renderQueue(){
           document.body.appendChild(a); a.click(); a.remove();
           setTimeout(() => URL.revokeObjectURL(url), 10000);
         });
-        if (item.continuationPrevBlob || (item.meta && (item.meta.isContinuation || item.meta.continuationSourceId || item.meta.continuationPrevBlob)))
+        const qci = continuationInfo(item);
+        if (qci.isContinuation)
           addBtn("🔗 前と結合", async () => {
             const blob = await getQueueResultBlob(item);
             if (!blob){ alert("動画が見つかりません"); return; }
             lastConcat = {
-              prevId: item.meta ? item.meta.continuationSourceId : null,
-              prevBlob: item.continuationPrevBlob || (item.meta && item.meta.continuationPrevBlob) || null,
+              prevId: qci.prevId, prevBlob: qci.prevBlob,
               newId: item.videoId, newBlob: blob
             };
             lastResultBlob = blob;
@@ -1741,11 +1771,12 @@ async function finishQueueItem(item, data){
     settings: item.settings, thumb: item.thumb
   });
   updateSfxTargetOptions();
-  const wasContinuation = !!(item.meta && (item.meta.isContinuation || item.meta.continuationSourceId));
+  const fci = continuationInfo(item);
+  const wasContinuation = fci.isContinuation;
   if (wasContinuation){
     lastConcat = {
-      prevId: item.meta.continuationSourceId,
-      prevBlob: item.continuationPrevBlob || item.meta.continuationPrevBlob || null,
+      prevId: fci.prevId,
+      prevBlob: fci.prevBlob,
       newId: savedId, newBlob: videoBlob
     };
     await persistLastConcat(); // 再読み込み・バックグラウンド復帰後も結合できるようにする
@@ -1759,7 +1790,9 @@ async function finishQueueItem(item, data){
     $("concatStatus").textContent = "";
   }
   beep();
-  if ($("clearImageAfter").checked && imageData && item.thumb && imageData.thumb === item.thumb){
+  // 続き生成の完了では自動消去しない（clearImageが続きモードも解除してしまい、
+  // 2本目以降が「続き」として記録されず結合ボタンが出なくなるため）
+  if (!wasContinuation && $("clearImageAfter").checked && imageData && item.thumb && imageData.thumb === item.thumb){
     clearImage();
     $("hiresNote").textContent = "入力画像は消去済みです。高解像度再生成には同じ画像をもう一度選んでください（設定とシードは保持されています）。";
   }else{
@@ -2005,10 +2038,10 @@ async function saveVideoHistory(blob, costUSD, execSec, metaOverride, settingsOv
     execSec: execSec || null,
     thumb: meta.thumb || null,
     settings: meta.settings || settingsForHistory || null,
-    isContinuation: !!(meta.isContinuation || meta.continuationSourceId),
-    continuationSourceId: meta.continuationSourceId || null,
+    isContinuation: continuationInfo(meta).isContinuation,
+    continuationSourceId: continuationInfo(meta).prevId,
     // 元動画が履歴から消えても結合できるよう、続き動画側にもコピーを保持する
-    continuationPrevBlob: meta.continuationPrevBlob || null
+    continuationPrevBlob: continuationInfo(meta).prevBlob
   };
   try{
     const newId = await idbAdd(rec);
@@ -2095,7 +2128,7 @@ async function renderVideoHistory(){
          '<button class="btn-small sfxBtn">🔊 効果音を自動生成</button>' +
         '<button class="btn-small voiceBtn">🎙 声をつける</button>' +
         '<button class="btn-small continueBtn">↪ 続きを作る</button>' +
-        ((rec.isContinuation || rec.continuationPrevBlob || rec.continuationSourceId)
+        (continuationInfo(rec).isContinuation
           ? '<button class="btn-small concatHistBtn">🔗 前と結合</button>' : '') +
         '<button class="btn-small restoreBtn">設定を復元</button>' +
         '<button class="btn-small delBtn">削除</button>' +
@@ -2109,7 +2142,7 @@ async function renderVideoHistory(){
       " ／ " + loraSummary(rec) +
       (rec.hasVoice ? " ／ 🎙声付き" : "") +
       (rec.hasSfxAuto ? " ／ 🔊効果音付き" : (!rec.hasVoice && rec.hasAudio ? " ／ 🔊音付き" : "")) +
-      (rec.isMerged ? " ／ 🔗結合済み" : rec.isContinuation ? " ／ ↪延長" : "") +
+      (rec.isMerged ? " ／ 🔗結合済み" : continuationInfo(rec).isContinuation ? " ／ ↪延長" : "") +
       " ／ " + fmtBytes(rec.size || (rec.blob ? rec.blob.size : 0)) + cost;
 
     const player = div.querySelector(".player");
@@ -2150,8 +2183,8 @@ async function renderVideoHistory(){
     const concatHistBtn = div.querySelector(".concatHistBtn");
     if (concatHistBtn) concatHistBtn.addEventListener("click", async () => {
       if (!rec.blob){ alert("動画データが見つかりません"); return; }
-      lastConcat = { prevId: rec.continuationSourceId || null,
-        prevBlob: rec.continuationPrevBlob || null, newId: rec.id, newBlob: rec.blob };
+      const hci = continuationInfo(rec);
+      lastConcat = { prevId: hci.prevId, prevBlob: hci.prevBlob, newId: rec.id, newBlob: rec.blob };
       lastResultBlob = rec.blob;
       await persistLastConcat();
       $("concatBtn").style.display = "block";
@@ -2474,7 +2507,8 @@ async function mergeAudioToVideo(opts){
       settings: base.settings || lastSettings || null
     });
     delete rec.id;
-    delete rec.continuationPrevBlob;
+    // 続き動画に音を付けた場合も結合用コピーは残す（消すと元動画削除後に結合できない）
+    if (!continuationInfo(base).isContinuation) delete rec.continuationPrevBlob;
     try{
       await idbAdd(rec);
       await renderVideoHistory();
@@ -4068,11 +4102,24 @@ async function concatContinuation(){
   try{
     status("前の動画を読み込み中…");
     // 結合用コピーを優先する（履歴の元動画が消えていても結合できる）
-    let prevRec = lastConcat.prevBlob
+    let prevRec = (lastConcat.prevBlob instanceof Blob)
       ? { blob: lastConcat.prevBlob, thumb: lastConcat.prevThumb || null, hasAudio: !!lastConcat.prevHasAudio }
       : null;
     if (!prevRec && lastConcat.prevId !== null && lastConcat.prevId !== undefined)
       prevRec = await idbGet(lastConcat.prevId).catch(() => null);
+    if (!prevRec || !prevRec.blob){
+      // 最後の頼み: 続き開始時のpendingコピー／結合待ちレコードから拾う
+      const pend = await loadContinuationRecord("pending").catch(() => null);
+      if (pend && pend.blob && (lastConcat.prevId === null || lastConcat.prevId === undefined ||
+          String(pend.sourceId) === String(lastConcat.prevId)))
+        prevRec = { blob: pend.blob, thumb: pend.thumb || null, hasAudio: !!pend.hasAudio };
+    }
+    if (!prevRec || !prevRec.blob){
+      const saved = await loadContinuationRecord("lastConcat").catch(() => null);
+      if (saved && saved.prevBlob instanceof Blob &&
+          String(saved.newId) === String(lastConcat.newId))
+        prevRec = { blob: saved.prevBlob, thumb: saved.prevThumb || null, hasAudio: !!saved.prevHasAudio };
+    }
     if (!prevRec || !prevRec.blob){
       // 前の動画が無い場合は、続き動画だけでも履歴に残して知らせる
       let aloneId = lastConcat.newId;
