@@ -1128,7 +1128,7 @@ const QUEUE_STATUS_LABEL = {
 };
 function queueConcurrency(){
   const n = Number(($("queueConcurrency") || {}).value || 2);
-  return Math.min(3, Math.max(1, isFinite(n) ? n : 2));
+  return Math.min(5, Math.max(1, isFinite(n) ? n : 2));
 }
 function queueItemUrl(path, item){
   return "https://api.runpod.ai/v2/" + encodeURIComponent(item.endpoint || $("endpointId").value.trim()) + path;
