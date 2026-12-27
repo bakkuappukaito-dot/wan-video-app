@@ -2612,6 +2612,64 @@ async function cancelSfxJob(auto){
 }
 $("sfxCancelBtn").addEventListener("click", () => cancelSfxJob(false));
 
+// RunPod /run の10MiB上限対策。大きい動画は効果音生成用に
+// 低解像度・低ビットレートへ圧縮してから送る（合成は元の動画を使う）。
+async function compressVideoForSfx(blob, durationSec){
+  const LIMIT = 6.5 * 1024 * 1024;
+  if (blob.size <= LIMIT) return blob;
+  if (!window.MediaRecorder) throw new Error("動画が大きすぎて送信できません（" + fmtBytes(blob.size) + "）。このブラウザは圧縮に対応していません");
+  $("sfxStatusText").textContent = "動画が大きいため圧縮中…（" + fmtBytes(blob.size) + "、約" + Math.ceil(durationSec) + "秒）画面を開いたまま待ってください";
+  const url = URL.createObjectURL(blob);
+  try{
+    const video = document.createElement("video");
+    video.muted = true; video.playsInline = true; video.preload = "auto"; video.src = url;
+    await new Promise((res, rej) => {
+      video.onloadedmetadata = res;
+      video.onerror = () => rej(new Error("動画を読み込めませんでした"));
+    });
+    const vw = video.videoWidth || 480, vh = video.videoHeight || 832;
+    const scale = Math.min(1, 640 / Math.max(vw, vh));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(2, Math.round(vw * scale / 2) * 2);
+    canvas.height = Math.max(2, Math.round(vh * scale / 2) * 2);
+    const ctx2d = canvas.getContext("2d");
+    ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const stream = canvas.captureStream(24);
+    const targetBytes = 5.5 * 1024 * 1024;
+    const bps = Math.max(400000, Math.min(2500000, Math.floor(targetBytes * 8 / Math.max(1, durationSec))));
+    const mime = pickRecorderMime();
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: bps } : { videoBitsPerSecond: bps });
+    const chunks = [];
+    recorder.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+    const stopped = new Promise(res => { recorder.onstop = res; });
+    let drawing = true;
+    const draw = () => {
+      if (!drawing) return;
+      ctx2d.drawImage(video, 0, 0, canvas.width, canvas.height);
+      if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(draw);
+      else requestAnimationFrame(draw);
+    };
+    draw();
+    recorder.start(250);
+    await video.play();
+    await new Promise(res => {
+      const tick = setInterval(() => {
+        $("sfxStatusText").textContent = "動画を圧縮中… " + Math.min(durationSec, video.currentTime).toFixed(1) + " / " + durationSec.toFixed(1) + "秒";
+        if (video.ended || video.currentTime >= durationSec - 0.05){ clearInterval(tick); res(); }
+      }, 200);
+      video.onended = () => { clearInterval(tick); res(); };
+    });
+    drawing = false;
+    recorder.stop();
+    await stopped;
+    const outType = (recorder.mimeType || mime || "video/webm").split(";")[0];
+    const outBlob = new Blob(chunks, { type: outType });
+    if (!outBlob.size) throw new Error("動画の圧縮に失敗しました");
+    if (outBlob.size > LIMIT) throw new Error("圧縮しても動画が大きすぎます（" + fmtBytes(outBlob.size) + "）。短い動画で試してください");
+    return outBlob;
+  }finally{ URL.revokeObjectURL(url); }
+}
+
 async function startSfxGeneration(){
   if (sfxJob || sfxSubmitting){ alert("効果音を自動生成中です"); return; }
   if (!$("apiKey").value.trim()){ alert("RunPod APIキーを設定してください"); $("settingsDetails").open = true; return; }
@@ -2668,8 +2726,10 @@ async function startSfxGeneration(){
     if (settings.targetId === null)
       $("sfxStatus").textContent =
         "ℹ 対象は履歴に保存できていない生成結果のため、再読み込みすると対象動画を自動では復元できない場合があります。その場合は生成した効果音を保持するので、対象を選び直して合成できます。";
-    $("sfxStatusText").textContent = "動画を送信中…（" + fmtBytes(target.blob.size) + "）";
-    const videoBase64 = await blobToBase64(target.blob);
+    const sendBlob = await compressVideoForSfx(target.blob, durationSec);
+    if (sfxCancelRequested) throw new Error("cancelled");
+    $("sfxStatusText").textContent = "動画を送信中…（" + fmtBytes(sendBlob.size) + "）";
+    const videoBase64 = await blobToBase64(sendBlob);
     if (sfxCancelRequested) throw new Error("cancelled");
     const input = {
       mode: "mmaudio",
