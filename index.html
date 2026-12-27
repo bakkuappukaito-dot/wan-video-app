@@ -248,7 +248,7 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
   </div>
   <p class="note">選んだ画像（縮小済み）はこの端末内にだけ保存され、再読み込みやアプリ復帰後も自動で復元されます。サーバーには保存されません。「画像を消す」を押すと端末内保存からも削除されます。</p>
   <label class="switch"><input type="checkbox" id="faceAnchorToggle" checked><span>🪄 顔アンカー（続き生成で元の顔を裏で読み直す）</span></label>
-  <p class="note">続き生成のたびに、開始フレームに加えて大きく鮮明な顔の画像を参照として一緒に送り、顔の同一性を保ちます（フェイススワップのような貼り替えはしません）。参照は自動で最初の入力画像を使います。顔が大きく写った専用写真を選ぶとさらに安定します。</p>
+  <p class="note">生成のたびに、開始フレームに加えて大きく鮮明な顔の画像を参照として一緒に送り、顔の同一性を保ちます（フェイススワップのような貼り替えはしません）。自動アンカーは一番最初に選んだ入力画像（無ければ元動画の最初のフレーム）を保持し続け、続き生成・結合・履歴復元では上書きしません。入力画像を手動で選び直したときだけ新しい元画像に替わります。顔が大きく写った専用写真を選ぶとさらに安定します。</p>
   <div class="stepperRow"><span>アンカー強さ</span><button type="button" class="stepBtn" data-step-target="faceAnchorStrength" data-step="-0.25" aria-label="アンカー強さを下げる">−</button><input type="number" class="weightInput" id="faceAnchorStrength" min="0.25" max="3" step="0.25" value="1.50" inputmode="decimal"><button type="button" class="stepBtn" data-step-target="faceAnchorStrength" data-step="0.25" aria-label="アンカー強さを上げる">＋</button></div>
   <p class="note">強すぎると構図や服装まで参照に引っ張られることがあります。目安は1.0〜2.0です。</p>
   <label class="uploadBtn" for="faceAnchorInput" id="faceAnchorLabel" style="padding:14px 10px">🪄 専用の顔写真を選ぶ（任意）</label>
@@ -257,6 +257,12 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
     <img id="faceAnchorPreview" alt="顔アンカー写真" style="max-width:140px;border-radius:12px">
     <p class="note" id="faceAnchorInfo"></p>
     <button class="btn-small" id="faceAnchorClearBtn">専用写真を消す（自動に戻す）</button>
+  </div>
+  <div id="faceAnchorAutoWrap" style="display:none;margin-top:8px">
+    <img id="faceAnchorAutoPreview" alt="自動顔アンカー" style="max-width:140px;border-radius:12px">
+    <p class="note" id="faceAnchorAutoInfo"></p>
+    <button class="btn-small" id="faceAnchorAutoFromCurrentBtn">今の入力画像を自動アンカーにする</button>
+    <button class="btn-small" id="faceAnchorAutoClearBtn">自動アンカーを消す</button>
   </div>
   <p class="note" id="faceAnchorStatus"></p>
 </section>
@@ -850,7 +856,7 @@ $("imageInput").addEventListener("change", e => {
     $("imgInfo").textContent = "送信サイズ: " + w + "×" + h + "（長辺1024に縮小済み・この端末内に保存済み）";
     updateResInfo();
     persistInputImage(dataUrl, imageData);
-    rememberAutoAnchor(imageData); // 最初の入力画像を顔アンカー候補として保持
+    rememberAutoAnchor(imageData, "manual"); // 手動で選び直したときだけ自動アンカーを差し替える
   };
   img.src = URL.createObjectURL(file);
 });
@@ -872,10 +878,13 @@ $("clearImageBtn").addEventListener("click", clearImage);
 // 続き生成のたびに、開始フレームとは別に大きく鮮明な顔の画像を
 // reference_image_base64 として送り、ワーカー側でCLIP visionの
 // image_2として開始フレームと平均化して条件付けする。
-// 参照は専用写真（任意）＞自動保持した最初の入力画像の順で使う。
+// 参照は専用写真（任意）＞自動保持した一番最初の入力画像／元動画の
+// 最初のフレームの順で使う。自動アンカーは続き生成・結合・履歴復元では
+// 上書きせず、手動で入力画像を選び直したときだけ差し替える。
 // どちらも端末内（IndexedDB inputImageストア）にだけ保存する。
 let faceAnchorDedicated = null; // {base64, thumb} 専用写真
-let faceAnchorAuto = null;      // {base64, thumb} 最初の入力画像
+let faceAnchorAuto = null;      // {base64, thumb, source} 一番最初の元画像
+let faceAnchorRestorePromise = null;
 function clampAnchorStrength(v){
   const n = Number(v);
   if (!isFinite(n)) return 1.5;
@@ -886,49 +895,80 @@ $("faceAnchorStrength").addEventListener("change", e => {
 });
 function updateFaceAnchorStatus(){
   const el = $("faceAnchorStatus");
+  const autoWrap = $("faceAnchorAutoWrap");
+  if (faceAnchorAuto){
+    $("faceAnchorAutoPreview").src = "data:image/jpeg;base64," + faceAnchorAuto.base64;
+    $("faceAnchorAutoInfo").textContent = faceAnchorAuto.source === "firstFrame"
+      ? "自動アンカー：元動画の最初のフレーム（結合を重ねてもこの画像を参照し続けます）"
+      : "自動アンカー：一番最初に選んだ入力画像（結合を重ねてもこの画像を参照し続けます）";
+    autoWrap.style.display = "block";
+  }else{
+    $("faceAnchorAutoPreview").removeAttribute("src");
+    autoWrap.style.display = "none";
+  }
   if (!$("faceAnchorToggle").checked){
-    el.textContent = "顔アンカーはOFFです。続き生成は開始フレームだけで生成します。";
+    el.textContent = "顔アンカーはOFFです。開始フレームだけで生成します。";
   }else if (faceAnchorDedicated){
     el.textContent = "🪄 専用の顔写真をアンカーに使います。";
   }else if (faceAnchorAuto){
-    el.textContent = "🪄 最初の入力画像を自動でアンカーに使います。";
+    el.textContent = "🪄 一番最初の元画像を自動アンカーとして参照し続けます。";
   }else{
-    el.textContent = "🪄 アンカー候補はまだありません。画像を選ぶと自動で保持します。";
+    el.textContent = "🪄 アンカー候補はまだありません。画像を選ぶか、動画の続きを作ると自動で保持します。";
   }
 }
 $("faceAnchorToggle").addEventListener("change", updateFaceAnchorStatus);
-function rememberAutoAnchor(img){
+function rememberAutoAnchor(img, source){
   if (!img || !img.base64) return;
-  faceAnchorAuto = { base64: img.base64, thumb: img.thumb || null };
+  faceAnchorAuto = { base64: img.base64, thumb: img.thumb || null, source: source || "manual" };
   updateFaceAnchorStatus();
   idbTx("readwrite", store => store.put({
     id: "faceAnchorAuto",
     blob: dataUrlToBlob("data:image/jpeg;base64," + img.base64),
-    thumb: img.thumb || null, savedAt: Date.now()
+    thumb: img.thumb || null, source: faceAnchorAuto.source, savedAt: Date.now()
   }), IDB_IMAGE_STORE).catch(() => {});
 }
-function resolveFaceAnchor(isContinuation){
+// 自動アンカーが無いときだけ、元動画の最初のフレームをアンカーにする。
+// 結合済み動画でも最初のフレームは一番最初の動画の先頭なので、
+// 世代を重ねても参照先が劣化した末尾フレームへずれていかない。
+async function ensureAutoAnchorFromVideoFirstFrame(blob){
+  await restoreFaceAnchor();
+  if (faceAnchorAuto || !blob) return faceAnchorAuto;
+  try{
+    const frame = await extractFrameAt(blob, 0);
+    rememberAutoAnchor(
+      { base64: frame.dataUrl.split(",")[1], thumb: frame.thumb }, "firstFrame");
+  }catch(e){ /* 取得できなければアンカーなしで生成を止めない */ }
+  return faceAnchorAuto;
+}
+function resolveFaceAnchor(){
+  // 続き生成かどうかによらず常に参照する。結合・履歴復元・キュー経由で
+  // continuationSource が外れてもアンカーが効かなくなることがない。
   if (faceAnchorDedicated) return faceAnchorDedicated;
-  if (isContinuation && faceAnchorAuto) return faceAnchorAuto;
+  if (faceAnchorAuto) return faceAnchorAuto;
   return null;
 }
-async function restoreFaceAnchor(){
-  try{
-    const ded = await idbTx("readonly", store => store.get("faceAnchor"), IDB_IMAGE_STORE);
-    if (ded && ded.blob && !faceAnchorDedicated){
-      faceAnchorDedicated = { base64: await blobToBase64(ded.blob), thumb: ded.thumb || null };
-      $("faceAnchorPreview").src = URL.createObjectURL(ded.blob);
-      $("faceAnchorWrap").style.display = "block";
-      $("faceAnchorInfo").textContent = "専用の顔写真（この端末内から復元済み）";
-      $("faceAnchorLabel").textContent = "🪄 専用の顔写真を変更する";
-    }
-  }catch(e){}
-  try{
-    const auto = await idbTx("readonly", store => store.get("faceAnchorAuto"), IDB_IMAGE_STORE);
-    if (auto && auto.blob && !faceAnchorAuto)
-      faceAnchorAuto = { base64: await blobToBase64(auto.blob), thumb: auto.thumb || null };
-  }catch(e){}
-  updateFaceAnchorStatus();
+function restoreFaceAnchor(){
+  if (faceAnchorRestorePromise) return faceAnchorRestorePromise;
+  faceAnchorRestorePromise = (async () => {
+    try{
+      const ded = await idbTx("readonly", store => store.get("faceAnchor"), IDB_IMAGE_STORE);
+      if (ded && ded.blob && !faceAnchorDedicated){
+        faceAnchorDedicated = { base64: await blobToBase64(ded.blob), thumb: ded.thumb || null };
+        $("faceAnchorPreview").src = URL.createObjectURL(ded.blob);
+        $("faceAnchorWrap").style.display = "block";
+        $("faceAnchorInfo").textContent = "専用の顔写真（この端末内から復元済み）";
+        $("faceAnchorLabel").textContent = "🪄 専用の顔写真を変更する";
+      }
+    }catch(e){}
+    try{
+      const auto = await idbTx("readonly", store => store.get("faceAnchorAuto"), IDB_IMAGE_STORE);
+      if (auto && auto.blob && !faceAnchorAuto)
+        faceAnchorAuto = { base64: await blobToBase64(auto.blob), thumb: auto.thumb || null,
+          source: auto.source || "manual" };
+    }catch(e){}
+    updateFaceAnchorStatus();
+  })();
+  return faceAnchorRestorePromise;
 }
 $("faceAnchorInput").addEventListener("change", e => {
   const file = e.target.files[0];
@@ -968,6 +1008,15 @@ $("faceAnchorClearBtn").addEventListener("click", async () => {
   $("faceAnchorLabel").textContent = "🪄 専用の顔写真を選ぶ（任意）";
   updateFaceAnchorStatus();
   try{ await idbTx("readwrite", store => store.delete("faceAnchor"), IDB_IMAGE_STORE); }catch(e){}
+});
+$("faceAnchorAutoFromCurrentBtn").addEventListener("click", () => {
+  if (!imageData){ alert("先に入力画像を選んでください"); return; }
+  rememberAutoAnchor(imageData, "manual");
+});
+$("faceAnchorAutoClearBtn").addEventListener("click", async () => {
+  faceAnchorAuto = null;
+  updateFaceAnchorStatus();
+  try{ await idbTx("readwrite", store => store.delete("faceAnchorAuto"), IDB_IMAGE_STORE); }catch(e){}
 });
 
 
@@ -1540,7 +1589,13 @@ async function startGeneration(override){
   };
   if (!isH3 && settings.negative && settings.negative.trim()) input.negative_prompt = settings.negative.trim();
   // 顔アンカー: WanではCLIP参照、H3参照モードでは顔写真として送る。
-  const anchor = resolveFaceAnchor(!!continuationSource);
+  // 復元完了を待ってから決める（再読み込み直後にアンカーなしで送らない）。
+  await restoreFaceAnchor();
+  if (!faceAnchorDedicated && !faceAnchorAuto){
+    if (continuationSourceBlob) await ensureAutoAnchorFromVideoFirstFrame(continuationSourceBlob);
+    else if (!continuationSource && imageData) rememberAutoAnchor(imageData, "manual");
+  }
+  const anchor = resolveFaceAnchor();
   let referenceBlob = null;
   if (settings.faceAnchor !== false && anchor && (!isH3 || genModel === "minimax_ref")){
     if (!isH3) input.reference_strength = clampAnchorStrength(settings.faceAnchorStrength);
@@ -1583,6 +1638,9 @@ async function startGeneration(override){
     continuationSource: continuationSource ? Object.assign({}, continuationSource) : null,
     continuationPrevBlob: continuationSourceBlob || null,
     referenceBlob: referenceBlob,
+    // 追加時点で固定する。IndexedDB保存に失敗してlocalStorageへ落ちても、
+    // 再読み込み後の送信で同じ元アンカーを参照できるようにする。
+    _referenceBase64: referenceBlob && anchor ? anchor.base64 : null,
     error: null, videoId: null, execSec: null, costUSD: null
   };
   generationQueue.push(item);
@@ -4136,8 +4194,9 @@ async function startContinuation(blob, rec, frameTime){
   // frameTime未指定（undefined）ならフレーム選択UIを開く。null=最終フレーム、数値=その秒時点
   if (frameTime === undefined){ openFramePicker(blob, rec); return; }
   try{
-    // 上書き前に今の入力画像（元の顔）をアンカー候補として保持する
-    if (imageData && !faceAnchorAuto) rememberAutoAnchor(imageData);
+    // 自動アンカーは上書きしない。無い場合だけ元動画の最初のフレームを
+    // アンカーにする（今の入力画像は劣化した末尾フレームの可能性があるため使わない）。
+    await ensureAutoAnchorFromVideoFirstFrame(blob);
     const frame = await extractFrameAt(blob, frameTime);
     imageSelectionVersion++;
     imageData = { base64: frame.dataUrl.split(",")[1], w: frame.w, h: frame.h, thumb: frame.thumb };
