@@ -1588,7 +1588,11 @@ async function startGeneration(override){
   // 履歴のcontinuationPrevBlob）で独立に前と結合できる。終了は「続き生成をやめる」
   // ボタンか、入力画像を手動で変えたとき。
   renderQueue(); updateQueueStatusBox();
-  openSection("queueSection"); $("queueSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  openSection("queueSection");
+  // 次回追加で同じ動画にならないよう、シード欄を新しいランダム値に替える
+  // （高解像度再生成などシード指定の呼び出しでは替えない）
+  if (!override || override.seed === undefined)
+    $("seed").value = Math.floor(Math.random() * 2**31);
   processQueue();
 }
 
