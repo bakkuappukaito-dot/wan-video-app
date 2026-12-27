@@ -455,14 +455,15 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
 <section id="voiceSection">
   <h2>🎙 声クローン</h2>
   <p class="note" id="voiceMediaWarn" style="display:none;color:var(--warn)">⚠ メディア用エンドポイントIDが未設定のため使えません。⚙️設定で入力してください（動画用エンドポイントには送信しません）。</p>
-  <p class="note">本人の同意を得た声のみ使用してください。参照音声・生成した声・学習済み重みはこの端末内（IndexedDB）にだけ保存されます。生成時のみ参照音声（学習済み声モードでは重みも）がRunPodへ送信されます。</p>
+  <p class="note">本人の同意を得た声のみ使用してください。参照音声・生成した声・学習済み重みはこの端末内（IndexedDB）にだけ保存されます。生成時のみ参照音声がRunPodへ送信されます。学習済み声モードではボリューム保存の重みを使うため、参照音声は不要です。学習は専用サイト（voice-train-app）で行います。</p>
   <label>生成モード</label>
   <div class="seg">
     <button id="voiceModeZeroBtn" class="on">ゼロショット</button>
     <button id="voiceModeTrainedBtn">学習済み声</button>
   </div>
   <div id="trainedVoiceWrap" style="display:none">
-    <label>学習済み声（下の「声の学習」で作ったもの）</label>
+    <label>学習済み声（ボリューム保存・学習専用サイトで作ったもの）</label>
+    <button id="voiceListRefreshBtn" style="width:100%;margin-bottom:8px">🔄 学習済み声の一覧を取得</button>
     <select id="trainedVoiceSelect"><option value="">学習済み声がありません</option></select>
     <p class="note" id="trainedVoiceInfo"></p>
   </div>
@@ -517,6 +518,7 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
 
 <section id="voiceTrainSection">
   <h2>🎓 声の学習</h2>
+  <p class="note">声の学習は専用サイトへ移りました: <a href="https://bakkuappukaito-dot.github.io/voice-train-app/" target="_blank" rel="noopener">voice-train-app を開く</a>。学習済み重みはRunPodボリュームに保存され、上の声クローン「学習済み声」で選んで使えます。以下の旧学習UIは送信上限のため使えません（既存データは消していません）。</p>
   <p class="note" id="trainMediaWarn" style="display:none;color:var(--warn)">⚠ メディア用エンドポイントIDが未設定のため使えません。⚙️設定で入力してください（動画用エンドポイントには送信しません）。</p>
   <p class="note">本人の同意を得た声のみ使用してください。サンプル音声を複数追加して学習すると、ゼロショットより安定した声を作れます。合計1〜10分が目安です。静かな環境で、単独の声だけがはっきり録れた音声を使い、書き起こしは実際に喋っている内容を正確に入力してください（聞こえた通りに）。学習済み重みはこの端末内（IndexedDB）にだけ保存され、学習済み声で生成するたびにRunPodへ送信されます。</p>
   <div id="trainSampleList"></div>
@@ -526,7 +528,7 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
   <input type="text" id="trainNameInput" placeholder="例：自分の声">
   <label>エポック数（多いほど学習時間が長くなり、過学習の恐れもあります）</label>
   <input type="number" id="trainEpochs" min="1" max="50" step="1" value="8">
-  <button class="btn-primary" id="trainStartBtn" style="margin-top:10px">🎓 学習を開始する</button>
+  <button class="btn-primary" id="trainStartBtn" style="margin-top:10px" disabled>🎓 学習は専用サイトで行ってください</button>
   <p class="note" style="text-align:center;margin:8px 0 0">学習は数十分かかることがあります。開始後は画面を閉じたり他のアプリに切り替えても大丈夫です（RunPod側で進みます）。戻ってくれば続きから確認できます。2時間で自動キャンセルします。</p>
   <div id="trainStatusBox">
     <p id="trainStatusText" style="margin:12px 0 0;font-weight:700"></p>
@@ -1876,7 +1878,8 @@ let voiceHistoryRecords = [];   // 対象選択肢用に履歴レコードを保
 // 学習済み重みはIndexedDBの trainedVoices ストアに、メタ情報と重み本体を分けて保存する）
 let voiceMode = LS.get("voiceMode", "zero") === "trained" ? "trained" : "zero"; // "zero" | "trained"
 let selectedTrainedVoiceId = LS.get("selectedTrainedVoiceId", "") || "";
-let trainedVoices = [];        // 学習済み声のメタ情報のみ（重みBlobは生成時に読み込む）
+let trainedVoices = [];        // 旧: 端末内学習済み声メタ
+let volumeVoices = [];         // ボリューム保存の学習済み声 {voice_id,name,created_at,...}
 let trainSamples = [];         // {id, blob, name, duration, text, url} 学習サンプル（メモリ内のみ）
 let trainSampleSeq = 0;
 let trainJob = null, trainJobEndpoint = null, trainPollTimer = null, trainTickTimer = null, trainJobStart = 0;
@@ -3185,7 +3188,7 @@ function saveActiveVoiceJob(text, refText){
     voiceMode: voiceMode,
     trainedVoiceId: voiceMode === "trained" ? selectedTrainedVoiceId : "",
     trainedVoiceName: voiceMode === "trained"
-      ? ((trainedVoices.find(v => v.id === selectedTrainedVoiceId) || {}).name || "") : ""
+      ? ((volumeVoices.find(v => v.voice_id === selectedTrainedVoiceId) || {}).name || "") : ""
   });
 }
 function clearActiveVoiceJob(){ LS.set("activeVoiceJob", null); }
@@ -3227,16 +3230,18 @@ async function startVoiceGeneration(){
   if (voiceJob){ alert("声を生成中です"); return; }
   if (!$("apiKey").value.trim()){ alert("RunPod APIキーを設定してください"); $("settingsDetails").open = true; return; }
   if (!requireMediaEndpoint("voiceStatus")) return;
-  if (!voiceRef || !voiceRef.blob){ alert("参照音声を選んでください"); return; }
   const refText = $("voiceRefText").value.trim();
   const text = $("voiceText").value.trim();
-  if (!refText){ alert("参照音声の文字起こしを入力してください"); return; }
   if (!text){ alert("喋らせたいセリフを入力してください"); return; }
   const useTrained = voiceMode === "trained";
-  const trainedMeta = useTrained ? trainedVoices.find(v => v.id === selectedTrainedVoiceId) : null;
-  if (useTrained && !trainedMeta){
-    alert("学習済み声を選んでください（下の「声の学習」で学習するか、ゼロショットに切り替えてください）");
+  const volumeMeta = useTrained ? volumeVoices.find(v => v.voice_id === selectedTrainedVoiceId) : null;
+  if (useTrained && !volumeMeta){
+    alert("学習済み声を選んでください（「一覧を取得」でボリューム保存の声を読み込むか、ゼロショットに切り替えてください）");
     return;
+  }
+  if (!useTrained){
+    if (!voiceRef || !voiceRef.blob){ alert("参照音声を選んでください"); return; }
+    if (!refText){ alert("参照音声の文字起こしを入力してください"); return; }
   }
   voiceJobEndpoint = mediaEndpoint();
   $("voiceStatus").textContent = "";
@@ -3245,27 +3250,11 @@ async function startVoiceGeneration(){
   $("voiceStatusText").textContent = "ジョブを送信中…";
   $("voiceProgressBar").style.width = "5%";
   try{
-    const input = {
-      mode: "tts_clone",
-      text: text,
-      ref_audio_base64: await blobToBase64(voiceRef.blob),
-      ref_text: refText,
-      language: "ja"
-    };
-    if (useTrained){
-      // 学習済みでも参照音声＋文字起こしは必要。重みは生成のたびに丸ごと送信する
-      // （base64で約1.33倍に膨らむ）ため、送信サイズを明示する。
-      const uploadBytes = Math.ceil(((trainedMeta.size || 0) + voiceRef.blob.size) * 4 / 3);
-      $("voiceStatusText").textContent =
-        "学習済み重みを読み込み中…（送信サイズ約 " + fmtBytes(uploadBytes) + "）";
-      const w = await loadTrainedWeights(trainedMeta.id);
-      if (!w || !w.gptBlob || !w.sovitsBlob)
-        throw new Error("学習済み重みが見つかりません。一覧から削除して学習し直してください");
-      input.gpt_weights_base64 = await blobToBase64(w.gptBlob);
-      input.sovits_weights_base64 = await blobToBase64(w.sovitsBlob);
-      $("voiceStatusText").textContent =
-        "ジョブを送信中…（重み込み約 " + fmtBytes(uploadBytes) + " をアップロードしています）";
-    }
+    const input = useTrained
+      ? { mode: "tts_clone", voice_id: volumeMeta.voice_id, text: text, language: "ja" }
+      : { mode: "tts_clone", text: text,
+          ref_audio_base64: await blobToBase64(voiceRef.blob),
+          ref_text: refText, language: "ja" };
     const res = await fetch(voiceJobUrl("/run"), { method:"POST", headers: rpHeaders(), body: JSON.stringify({ input }) });
     const data = await res.json();
     if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0, 500));
@@ -3485,19 +3474,46 @@ function setVoiceMode(mode){
 }
 function updateTrainedVoiceInfo(){
   const el = $("trainedVoiceInfo");
-  const meta = trainedVoices.find(v => v.id === selectedTrainedVoiceId);
-  if (!trainedVoices.length){
-    el.textContent = "学習済み声がまだありません。下の「声の学習」で学習してください。";
+  const meta = volumeVoices.find(v => v.voice_id === selectedTrainedVoiceId);
+  if (!volumeVoices.length){
+    el.textContent = "「一覧を取得」を押してボリューム保存の学習済み声を読み込んでください。学習は専用サイト（voice-train-app）で行います。";
   }else if (!meta){
     el.textContent = "学習済み声を選んでください。";
   }else{
-    el.textContent = "🎓 " + meta.name + "（重み " + fmtBytes(meta.size) + "）" +
-      "／ 学習済みでも参照音声と文字起こしは必要です。" +
-      "⚠ 生成のたびに重みを丸ごと送信します（base64で約" +
-      fmtBytes(Math.ceil((meta.size || 0) * 4 / 3)) +
-      "）。モバイル回線では時間と通信量に注意してください。";
+    el.textContent = "🎓 " + (meta.name || meta.voice_id) +
+      "（ボリューム保存／参照音声は不要、セリフだけで生成できます）";
   }
 }
+async function fetchVolumeVoices(){
+  if (!$("apiKey").value.trim()){ alert("RunPod APIキーを設定してください"); $("settingsDetails").open = true; return; }
+  if (!requireMediaEndpoint("trainedVoiceInfo")) return;
+  const btn = $("voiceListRefreshBtn"); btn.disabled = true;
+  $("trainedVoiceInfo").textContent = "学習済み声の一覧を取得中…（ワーカー起動待ちのことがあります）";
+  try{
+    const res = await fetch(mediaJobUrl("/run"), { method:"POST", headers: rpHeaders(),
+      body: JSON.stringify({ input: { mode: "voice_list" } }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.id) throw new Error("送信失敗: " + JSON.stringify(data).slice(0,300));
+    let out = null;
+    for (let i = 0; i < 60; i++){
+      await new Promise(r => setTimeout(r, 5000));
+      const sr = await fetch(mediaJobUrl("/status/" + data.id), { headers: rpHeaders() });
+      const sd = await sr.json().catch(() => ({}));
+      if (sd.status === "COMPLETED"){ out = sd.output || {}; break; }
+      if (["FAILED","CANCELLED","TIMED_OUT"].includes(sd.status))
+        throw new Error("一覧取得に失敗しました（" + sd.status + "）" + (sd.error ? " " + sd.error : ""));
+    }
+    if (!out) throw new Error("一覧取得がタイムアウトしました");
+    if (out.error) throw new Error(out.error);
+    volumeVoices = Array.isArray(out.voices) ? out.voices : [];
+    if (out.volume_available === false)
+      $("trainedVoiceInfo").textContent = "⚠ ボリュームがまだアタッチされていません。学習済み声は使えません。";
+    renderTrainedVoices();
+  }catch(e){
+    $("trainedVoiceInfo").textContent = "⚠ 一覧取得に失敗しました。" + (e && e.message ? e.message : e);
+  }finally{ btn.disabled = false; }
+}
+$("voiceListRefreshBtn").addEventListener("click", fetchVolumeVoices);
 $("voiceModeZeroBtn").addEventListener("click", () => setVoiceMode("zero"));
 $("voiceModeTrainedBtn").addEventListener("click", () => setVoiceMode("trained"));
 $("trainedVoiceSelect").addEventListener("change", e => {
@@ -3509,22 +3525,21 @@ setVoiceMode(voiceMode);
 
 // --- 学習済み声の一覧・選択・削除 ---
 function renderTrainedVoices(){
-  if (!trainedVoices.some(v => v.id === selectedTrainedVoiceId))
-    selectedTrainedVoiceId = trainedVoices.length ? trainedVoices[0].id : "";
+  if (!volumeVoices.some(v => v.voice_id === selectedTrainedVoiceId))
+    selectedTrainedVoiceId = volumeVoices.length ? volumeVoices[0].voice_id : selectedTrainedVoiceId;
   LS.set("selectedTrainedVoiceId", selectedTrainedVoiceId);
-
   const sel = $("trainedVoiceSelect");
   sel.innerHTML = "";
-  if (!trainedVoices.length){
+  if (!volumeVoices.length){
     const o = document.createElement("option");
-    o.value = ""; o.textContent = "学習済み声がありません";
+    o.value = ""; o.textContent = "学習済み声がありません（一覧を取得してください）";
     sel.appendChild(o);
   }
-  trainedVoices.forEach(v => {
+  volumeVoices.forEach(v => {
     const o = document.createElement("option");
-    o.value = v.id;
-    o.textContent = v.name + "（" + new Date(v.createdAt).toLocaleDateString("ja-JP") +
-      " ／ " + fmtBytes(v.size) + "）";
+    o.value = v.voice_id;
+    o.textContent = (v.name || v.voice_id) +
+      (v.created_at ? "（" + new Date(v.created_at).toLocaleDateString("ja-JP") + "）" : "");
     sel.appendChild(o);
   });
   sel.value = selectedTrainedVoiceId;
