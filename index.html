@@ -4238,13 +4238,39 @@ async function concatContinuation(){
     canvas.height = a.video.videoHeight || 832;
     const ctx2d = canvas.getContext("2d");
     ctx2d.fillStyle = "#000"; ctx2d.fillRect(0, 0, canvas.width, canvas.height);
+    // つなぎ目のブラックアウト対策: 最後に描けたフレームを保持し、
+    // 次の動画のフレームがまだ無い間（シーク・デコード待ち・終了直後）は
+    // 黒で塗らず保持フレームを描き続ける
+    const snapshot = document.createElement("canvas");
+    snapshot.width = canvas.width; snapshot.height = canvas.height;
+    const snapCtx = snapshot.getContext("2d");
+    let hasSnapshot = false;
     const drawContain = video => {
-      const vw = video.videoWidth || canvas.width, vh = video.videoHeight || canvas.height;
+      if (!video || video.readyState < 2 || video.seeking || video.ended || !video.videoWidth){
+        if (hasSnapshot) ctx2d.drawImage(snapshot, 0, 0);
+        return;
+      }
+      const vw = video.videoWidth, vh = video.videoHeight;
       const s = Math.min(canvas.width / vw, canvas.height / vh);
       const w = vw * s, h = vh * s;
       ctx2d.fillStyle = "#000"; ctx2d.fillRect(0, 0, canvas.width, canvas.height);
       ctx2d.drawImage(video, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+      snapCtx.drawImage(canvas, 0, 0);
+      hasSnapshot = true;
     };
+    // 録画開始前に両動画を先頭へシークして最初のフレームを描ける状態にする
+    // （切り替えの瞬間にシーク待ちの黒画面が入らないように）
+    const prepareStart = video => new Promise(res => {
+      let done = false;
+      const finish = () => { if (!done){ done = true; res(); } };
+      if (video.currentTime <= 0.01 && !video.ended && video.readyState >= 2){ finish(); return; }
+      video.addEventListener("seeked", finish, { once: true });
+      try{ video.currentTime = 0.001; }catch(e){ finish(); }
+      setTimeout(finish, 3000);
+    });
+    await prepareStart(a.video);
+    await prepareStart(b.video);
+    drawContain(a.video);
 
     const stream = canvas.captureStream(30);
     // 音声がある動画（効果音付き等）の音も引き継ぐ
@@ -4271,24 +4297,45 @@ async function concatContinuation(){
       drawContain(current);
       requestAnimationFrame(draw);
     };
-    const playThrough = (video, label, offset) => new Promise((resolve, reject) => {
-      current = video;
-      video.currentTime = 0;
+    // 1本目の終了を待ってから2本目を再生し直すと空白フレームが入るため、
+    // 終了直前（約1フレーム前）に事前準備済みの2本目へ切り替えて再生する
+    const playSeamless = () => new Promise((resolve, reject) => {
+      let phase = 0, finished = false;
       const tick = setInterval(() => {
-        status("🔗 結合中… " + label + " " +
-          Math.min(total, offset + video.currentTime).toFixed(1) + " / " + total.toFixed(1) +
+        const cur = phase === 0 ? a.video.currentTime : durA + b.video.currentTime;
+        status("🔗 結合中… " + (phase === 0 ? "前の動画" : "続きの動画") + " " +
+          Math.min(total, cur).toFixed(1) + " / " + total.toFixed(1) +
           "秒（画面を開いたまま待ってください）");
-        if (video.ended){ clearInterval(tick); resolve(); }
       }, 200);
-      video.onended = () => { clearInterval(tick); resolve(); };
-      video.play().catch(err => { clearInterval(tick); reject(err); });
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearInterval(tick);
+        // 最終フレームが録画に残るよう少しだけ保持してから終える
+        setTimeout(resolve, 100);
+      };
+      const check = () => {
+        if (finished) return;
+        if (phase === 0 && (a.video.ended || a.video.currentTime >= durA - 0.04)){
+          phase = 1;
+          current = b.video;
+          b.video.play().catch(err => { clearInterval(tick); reject(err); });
+          try{ a.video.pause(); }catch(e){}
+        }else if (phase === 1 && (b.video.ended || b.video.currentTime >= durB - 0.04)){
+          finish();
+          return;
+        }
+        requestAnimationFrame(check);
+      };
+      current = a.video;
+      a.video.play().then(() => requestAnimationFrame(check))
+        .catch(err => { clearInterval(tick); reject(err); });
     });
 
     status("🔗 結合中…（約" + Math.ceil(total) + "秒）画面を開いたまま待ってください");
-    recorder.start(250);
     draw();
-    await playThrough(a.video, "前の動画", 0);
-    await playThrough(b.video, "続きの動画", durA);
+    recorder.start(250);
+    await playSeamless();
     drawing = false;
     recorder.stop();
     await stopped;
