@@ -275,6 +275,7 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
   <label class="switch"><input type="checkbox" id="identityToggle" checked><span>同一性固定文を先頭に付ける（顔を変えない）</span></label>
   <label class="switch"><input type="checkbox" id="staticCameraToggle" checked><span>カメラ固定文「Static camera.」を付ける（ズームアウト等ではOFF）</span></label>
   <label class="switch"><input type="checkbox" id="triggerToggle" checked><span>選択中LoRAのトリガーワードを自動で付ける</span></label>
+  <label class="switch"><input type="checkbox" id="cleanSkinToggle" checked><span>肌を綺麗に保つ（脱いだときの黒い斑点・ほくろ・タトゥー状の汚れを抑える）</span></label>
   <details>
     <summary>ネガティブプロンプト（任意）</summary>
     <textarea id="negativePrompt" placeholder="空欄ならワーカー側の既定値"></textarea>
@@ -578,6 +579,11 @@ const LS = {
 };
 const IDENTITY = "The same woman from the source image, exact same face and identity, same hairstyle.";
 const STATIC_CAMERA = "Static camera.";
+// 脱衣・汎用NSFW LoRA由来で肌に黒い斑点やほくろ状の汚れが出ることがあるため、
+// 高速モード(CFG 1でネガティブ無効)でも効くようポジティブ側に付ける。
+const CLEAN_SKIN = "Clean clear smooth skin, even skin tone, unblemished skin, no moles, no dark spots, no tattoos.";
+const SKIN_NEGATIVE = "moles, dark spots, black spots, skin blemishes, tattoos, dirty skin, speckled skin";
+const DEFAULT_NEGATIVE = "bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards, " + SKIN_NEGATIVE;
 const COST_PER_SEC = 0.00037; // USD/sec (RTX 4090 serverless)
 // 為替: 起動時に無料FX APIから自動取得。失敗時はキャッシュ→手動値(初期155)。
 // 手動で入力欄を書き換えると手動上書きモードになり、自動取得ボタンで戻る。
@@ -643,7 +649,7 @@ const LORAS = [
   {id:"posing",    name:"ヌードポージング",high:"posing-high.safetensors",  low:"posing-low.safetensors",   trigger:"nude posing", hw:0.8, lw:0.8},
   {id:"ahegao",    name:"アヘ顔",         high:"ahegao-high.safetensors",   low:"ahegao-low.safetensors",   trigger:"ahegao", hw:0.6, lw:0.5},
   {id:"breast",    name:"胸揉み",         high:"breast-groping.safetensors",low:"breast-groping.safetensors",trigger:"breast groping, fondling breasts", hw:0.8, lw:0.8},
-  {id:"undress",   name:"脱衣",           high:"undress.safetensors",       low:"undress.safetensors",       trigger:"undressing, removing clothes", hw:0.8, lw:0.8},
+  {id:"undress",   name:"脱衣",           high:"undress.safetensors",       low:"undress.safetensors",       trigger:"undressing, removing clothes", hw:0.7, lw:0.7},
   {id:"smallbreasts",name:"貧乳",         high:"small-breasts-high.safetensors",low:"small-breasts-low.safetensors",trigger:"small breasts, flat chest", hw:0.7, lw:0.7},
   {id:"cumshotFace",name:"射精・顔射（K3NK）", high:"cumshot-face-high.safetensors", low:"cumshot-face-low.safetensors", trigger:"f4c3spl4sh", hw:0.9, lw:0.9},
   {id:"cumshotBody",name:"射精・抜いて体へ（POV）", high:"cumshot-body-high.safetensors", low:"cumshot-body-low.safetensors", trigger:"cumshot, ejaculation", hw:0.9, lw:0.8},
@@ -691,7 +697,7 @@ function continuationInfo(obj){
 }
 
 // ---------- 設定の保存・復元 ----------
-const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","minimaxEndpointId","genModel","minimaxTurbo","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency","staticCameraToggle","faceAnchorToggle","faceAnchorStrength"];
+const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","minimaxEndpointId","genModel","minimaxTurbo","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency","staticCameraToggle","cleanSkinToggle","faceAnchorToggle","faceAnchorStrength"];
 function saveSettings(){
   const s = {};
   SETTING_IDS.forEach(id => { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; });
@@ -1091,6 +1097,9 @@ function buildFinalPrompt(){
     selectedLoras().forEach(l => trigs.push(l.trigger));
     trigs.forEach(t => { if (!p.toLowerCase().includes(t.toLowerCase().slice(0, 12))) p = p ? p + ", " + t : t; });
   }
+  if ($("cleanSkinToggle").checked && !p.toLowerCase().includes("clean clear smooth skin")){
+    p = p ? p.replace(/[,\s]+$/, "") + ". " + CLEAN_SKIN : CLEAN_SKIN;
+  }
   if ($("identityToggle").checked && !p.startsWith("The same woman")){
     const identity = IDENTITY + ($("staticCameraToggle").checked ? " " + STATIC_CAMERA : "");
     p = identity + (p ? " " + p : "");
@@ -1098,7 +1107,7 @@ function buildFinalPrompt(){
   return p;
 }
 function updateFinalPreview(){ $("finalPromptPreview").value = buildFinalPrompt(); }
-["prompt","identityToggle","staticCameraToggle","triggerToggle"].forEach(id =>
+["prompt","identityToggle","staticCameraToggle","triggerToggle","cleanSkinToggle"].forEach(id =>
   $(id).addEventListener("input", updateFinalPreview));
 
 // ---------- RunPod API ----------
@@ -1130,7 +1139,7 @@ function collectSettings(){
   return {
     prompt: $("prompt").value,
     negative: $("negativePrompt").value,
-    identity: $("identityToggle").checked, staticCamera: $("staticCameraToggle").checked, trigger: $("triggerToggle").checked,
+    identity: $("identityToggle").checked, staticCamera: $("staticCameraToggle").checked, trigger: $("triggerToggle").checked, cleanSkin: $("cleanSkinToggle").checked,
     faceAnchor: $("faceAnchorToggle").checked, faceAnchorStrength: clampAnchorStrength($("faceAnchorStrength").value),
     generic: $("genericToggle").checked,
     genericHigh: clampWeight($("genericHigh").value), genericLow: clampWeight($("genericLow").value),
@@ -1149,6 +1158,7 @@ function applySettings(s, noScroll){
   $("faceAnchorToggle").checked = s.faceAnchor !== false;
   if (s.faceAnchorStrength !== undefined) $("faceAnchorStrength").value = clampAnchorStrength(s.faceAnchorStrength).toFixed(2);
   $("triggerToggle").checked = s.trigger !== false;
+  $("cleanSkinToggle").checked = s.cleanSkin !== false; // 旧スロット・履歴は既定ON
   $("genericToggle").checked = s.generic !== false;
   if (s.genericHigh !== undefined){ $("genericHigh").value = clampWeight(s.genericHigh).toFixed(2); $("genericLow").value = clampWeight(s.genericLow).toFixed(2); genericTouched = true; }
   LORAS.forEach(l => {
@@ -1593,7 +1603,13 @@ async function startGeneration(override){
     seed,
     lora_pairs: pairs
   };
-  if (!isH3 && settings.negative && settings.negative.trim()) input.negative_prompt = settings.negative.trim();
+  if (!isH3){
+    const userNeg = (settings.negative || "").trim();
+    if (!userNeg) input.negative_prompt = DEFAULT_NEGATIVE;
+    else if (settings.cleanSkin !== false && !userNeg.toLowerCase().includes("dark spots"))
+      input.negative_prompt = userNeg.replace(/[,\s]+$/, "") + ", " + SKIN_NEGATIVE;
+    else input.negative_prompt = userNeg;
+  }
   // 顔アンカー: WanではCLIP参照、H3参照モードでは顔写真として送る。
   // 復元完了を待ってから決める（再読み込み直後にアンカーなしで送らない）。
   await restoreFaceAnchor();
