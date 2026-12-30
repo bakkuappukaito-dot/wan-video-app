@@ -276,6 +276,8 @@ details.sectionDetails[open]>summary{margin-bottom:10px}
   <label class="switch"><input type="checkbox" id="staticCameraToggle" checked><span>カメラ固定文「Static camera.」を付ける（ズームアウト等ではOFF）</span></label>
   <label class="switch"><input type="checkbox" id="triggerToggle" checked><span>選択中LoRAのトリガーワードを自動で付ける</span></label>
   <label class="switch"><input type="checkbox" id="cleanSkinToggle" checked><span>肌を綺麗に保つ（脱いだときの黒い斑点・ほくろ・タトゥー状の汚れを抑える）</span></label>
+  <label class="switch"><input type="checkbox" id="realismToggle"><span>質感リアル（肌の質感・撮影条件の記述を自動で付ける。リアル系LoRAと併用推奨）</span></label>
+  <p class="note">リアルにしたいときは、顔優先モード＋本命720、Lightning弱めが効きます。試作480で当たりシードを探してから「同じ設定で高解像度再生成」すると無駄が少ないです。</p>
   <details>
     <summary>ネガティブプロンプト（任意）</summary>
     <textarea id="negativePrompt" placeholder="空欄ならワーカー側の既定値"></textarea>
@@ -583,6 +585,10 @@ const STATIC_CAMERA = "Static camera.";
 // 高速モード(CFG 1でネガティブ無効)でも効くようポジティブ側に付ける。
 const CLEAN_SKIN = "Clean clear smooth skin, even skin tone, unblemished skin, no moles, no dark spots, no tattoos.";
 const SKIN_NEGATIVE = "moles, dark spots, black spots, skin blemishes, tattoos, dirty skin, speckled skin";
+// 質感リアル: 斑点対策（綺麗な肌）と両立させるため「汚れなし」ではなく
+// 毛穴・質感のある綺麗な肌として書く。撮影条件も一緒に指定する。
+const REALISM_PROMPT = "Photorealistic, clean skin with natural texture and fine pores, realistic skin detail, natural hair strands, shot on 35mm, soft natural window light, amateur photo.";
+const REALISM_NEGATIVE = "plastic skin, airbrushed skin, CGI, cartoon, illustration, doll-like skin, over-smoothed skin";
 const DEFAULT_NEGATIVE = "bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, images, overall gray, worst quality, low quality, JPEG compression residue, ugly, incomplete, extra fingers, poorly drawn hands, poorly drawn faces, deformed, disfigured, misshapen limbs, fused fingers, still picture, messy background, three legs, many people in the background, walking backwards, " + SKIN_NEGATIVE;
 const COST_PER_SEC = 0.00037; // USD/sec (RTX 4090 serverless)
 // 為替: 起動時に無料FX APIから自動取得。失敗時はキャッシュ→手動値(初期155)。
@@ -662,7 +668,9 @@ const LORAS = [
   {id:"backdoggy",name:"後ろ・POV後背位", high:"backdoggy-high.safetensors", low:"backdoggy-low.safetensors", trigger:"pov, doggystyle from behind, back view", hw:0.9, lw:0.8},
   {id:"pronebone",name:"後ろ・寝バック", high:"pronebone-high.safetensors", low:"pronebone-low.safetensors", trigger:"prone bone position, lying face down, sex from behind", hw:0.9, lw:0.8},
   {id:"facedown",name:"後ろ・顔伏せ後背位", high:"facedown-high.safetensors", low:"facedown-low.safetensors", trigger:"face down ass up, doggystyle from behind", hw:0.9, lw:0.8},
-  {id:"spoon",name:"後ろ・スプーン（側位）", high:"spoon-high.safetensors", low:"spoon-low.safetensors", trigger:"spooning position, sex from behind, lying on side", hw:0.9, lw:0.8}
+  {id:"spoon",name:"後ろ・スプーン（側位）", high:"spoon-high.safetensors", low:"spoon-low.safetensors", trigger:"spooning position, sex from behind, lying on side", hw:0.9, lw:0.8},
+  {id:"instareal",name:"リアル質感（Instareal）", high:"instareal-high.safetensors", low:"instareal-low.safetensors", trigger:"photorealistic, realistic skin texture", hw:0.7, lw:0.7},
+  {id:"smartphonePhoto",name:"スマホ写真風（Snapshot Reality v5）", high:"smartphone-photo-high.safetensors", low:"smartphone-photo-low.safetensors", trigger:"amateur photo", hw:0.7, lw:0.7}
 ];
 
 let imageData = null;      // {base64, w, h, thumb}
@@ -697,7 +705,7 @@ function continuationInfo(obj){
 }
 
 // ---------- 設定の保存・復元 ----------
-const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","minimaxEndpointId","genModel","minimaxTurbo","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency","staticCameraToggle","cleanSkinToggle","faceAnchorToggle","faceAnchorStrength"];
+const SETTING_IDS = ["apiKey","endpointId","mediaEndpointId","minimaxEndpointId","genModel","minimaxTurbo","autoCancelMin","jpyRate","clearImageAfter","queueConcurrency","staticCameraToggle","cleanSkinToggle","realismToggle","faceAnchorToggle","faceAnchorStrength"];
 function saveSettings(){
   const s = {};
   SETTING_IDS.forEach(id => { const el = $(id); s[id] = el.type === "checkbox" ? el.checked : el.value; });
@@ -1100,6 +1108,9 @@ function buildFinalPrompt(){
   if ($("cleanSkinToggle").checked && !p.toLowerCase().includes("clean clear smooth skin")){
     p = p ? p.replace(/[,\s]+$/, "") + ". " + CLEAN_SKIN : CLEAN_SKIN;
   }
+  if ($("realismToggle").checked && !p.toLowerCase().includes("photorealistic")){
+    p = p ? p.replace(/[,\s]+$/, "") + " " + REALISM_PROMPT : REALISM_PROMPT;
+  }
   if ($("identityToggle").checked && !p.startsWith("The same woman")){
     const identity = IDENTITY + ($("staticCameraToggle").checked ? " " + STATIC_CAMERA : "");
     p = identity + (p ? " " + p : "");
@@ -1107,7 +1118,7 @@ function buildFinalPrompt(){
   return p;
 }
 function updateFinalPreview(){ $("finalPromptPreview").value = buildFinalPrompt(); }
-["prompt","identityToggle","staticCameraToggle","triggerToggle","cleanSkinToggle"].forEach(id =>
+["prompt","identityToggle","staticCameraToggle","triggerToggle","cleanSkinToggle","realismToggle"].forEach(id =>
   $(id).addEventListener("input", updateFinalPreview));
 
 // ---------- RunPod API ----------
@@ -1139,7 +1150,7 @@ function collectSettings(){
   return {
     prompt: $("prompt").value,
     negative: $("negativePrompt").value,
-    identity: $("identityToggle").checked, staticCamera: $("staticCameraToggle").checked, trigger: $("triggerToggle").checked, cleanSkin: $("cleanSkinToggle").checked,
+    identity: $("identityToggle").checked, staticCamera: $("staticCameraToggle").checked, trigger: $("triggerToggle").checked, cleanSkin: $("cleanSkinToggle").checked, realism: $("realismToggle").checked,
     faceAnchor: $("faceAnchorToggle").checked, faceAnchorStrength: clampAnchorStrength($("faceAnchorStrength").value),
     generic: $("genericToggle").checked,
     genericHigh: clampWeight($("genericHigh").value), genericLow: clampWeight($("genericLow").value),
@@ -1159,6 +1170,7 @@ function applySettings(s, noScroll){
   if (s.faceAnchorStrength !== undefined) $("faceAnchorStrength").value = clampAnchorStrength(s.faceAnchorStrength).toFixed(2);
   $("triggerToggle").checked = s.trigger !== false;
   $("cleanSkinToggle").checked = s.cleanSkin !== false; // 旧スロット・履歴は既定ON
+  $("realismToggle").checked = !!s.realism; // 旧スロット・履歴は既定OFF
   $("genericToggle").checked = s.generic !== false;
   if (s.genericHigh !== undefined){ $("genericHigh").value = clampWeight(s.genericHigh).toFixed(2); $("genericLow").value = clampWeight(s.genericLow).toFixed(2); genericTouched = true; }
   LORAS.forEach(l => {
@@ -1605,10 +1617,15 @@ async function startGeneration(override){
   };
   if (!isH3){
     const userNeg = (settings.negative || "").trim();
-    if (!userNeg) input.negative_prompt = DEFAULT_NEGATIVE;
-    else if (settings.cleanSkin !== false && !userNeg.toLowerCase().includes("dark spots"))
-      input.negative_prompt = userNeg.replace(/[,\s]+$/, "") + ", " + SKIN_NEGATIVE;
-    else input.negative_prompt = userNeg;
+    if (!userNeg) input.negative_prompt = DEFAULT_NEGATIVE + (settings.realism ? ", " + REALISM_NEGATIVE : "");
+    else {
+      let neg = userNeg;
+      if (settings.cleanSkin !== false && !neg.toLowerCase().includes("dark spots"))
+        neg = neg.replace(/[,\s]+$/, "") + ", " + SKIN_NEGATIVE;
+      if (settings.realism && !neg.toLowerCase().includes("plastic skin"))
+        neg = neg.replace(/[,\s]+$/, "") + ", " + REALISM_NEGATIVE;
+      input.negative_prompt = neg;
+    }
   }
   // 顔アンカー: WanではCLIP参照、H3参照モードでは顔写真として送る。
   // 復元完了を待ってから決める（再読み込み直後にアンカーなしで送らない）。
