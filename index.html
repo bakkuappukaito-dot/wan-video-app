@@ -960,14 +960,44 @@ function rememberAutoAnchor(img, source, originKey){
 // 元動画の最初のフレームを自動アンカーにする。
 // 結合済み動画でも最初のフレームは一番最初の動画の先頭なので、
 // 世代を重ねても参照先が劣化した末尾フレームへずれていかない。
+async function clearAutoAnchor(){
+  faceAnchorAuto = null;
+  updateFaceAnchorStatus();
+  try{ await idbTx("readwrite", store => store.delete("faceAnchorAuto"), IDB_IMAGE_STORE); }catch(e){}
+}
+// base64画像がほぼ真っ黒か判定する（保存済みの真っ暗アンカーを捨てるため）
+function isNearBlackBase64(base64){
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => {
+      try{
+        const c = document.createElement("canvas");
+        c.width = 32; c.height = Math.max(1, Math.round(32 * img.naturalHeight / Math.max(1, img.naturalWidth)));
+        const ctx = c.getContext("2d");
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        resolve(canvasIsNearBlack(c));
+      }catch(e){ resolve(false); }
+    };
+    img.onerror = () => resolve(false);
+    img.src = "data:image/jpeg;base64," + base64;
+  });
+}
 async function setAutoAnchorFromVideoFirstFrame(blob, originKey){
   if (!blob) return faceAnchorAuto;
-  try{
-    const frame = await extractFrameAt(blob, 0);
-    rememberAutoAnchor(
-      { base64: frame.dataUrl.split(",")[1], thumb: frame.thumb }, "firstFrame", originKey);
-  }catch(e){ /* 取得できなければ今のアンカーのまま生成を止めない */ }
-  return faceAnchorAuto;
+  // 最初のフレームが真っ暗（未描画・黒い先頭フレーム等）なら少し後ろを再取得する。
+  // 全部真っ暗なら真っ暗画像を保存せず、アンカーなしで進める
+  // （別の動画の古いアンカーや真っ暗アンカーを使い続けない）。
+  for (const t of [0, 0.1, 0.25, 0.5, 1.0]){
+    try{
+      const frame = await extractFrameAt(blob, t);
+      if (frame.isBlack) continue;
+      rememberAutoAnchor(
+        { base64: frame.dataUrl.split(",")[1], thumb: frame.thumb }, "firstFrame", originKey);
+      return faceAnchorAuto;
+    }catch(e){ /* 次の時刻で再取得を試す */ }
+  }
+  await clearAutoAnchor();
+  return null;
 }
 async function ensureAutoAnchorFromVideoFirstFrame(blob, originKey){
   await restoreFaceAnchor();
@@ -1017,9 +1047,14 @@ function restoreFaceAnchor(){
     }catch(e){}
     try{
       const auto = await idbTx("readonly", store => store.get("faceAnchorAuto"), IDB_IMAGE_STORE);
-      if (auto && auto.blob && !faceAnchorAuto)
-        faceAnchorAuto = { base64: await blobToBase64(auto.blob), thumb: auto.thumb || null,
+      if (auto && auto.blob && !faceAnchorAuto){
+        const restored = { base64: await blobToBase64(auto.blob), thumb: auto.thumb || null,
           source: auto.source || "manual", originKey: auto.originKey || null };
+        if (await isNearBlackBase64(restored.base64)){
+          // 真っ暗なまま保存されていたアンカーは捨てる。次回生成時に作り直す。
+          try{ await idbTx("readwrite", store => store.delete("faceAnchorAuto"), IDB_IMAGE_STORE); }catch(e){}
+        }else faceAnchorAuto = restored;
+      }
     }catch(e){}
     updateFaceAnchorStatus();
   })();
@@ -1068,11 +1103,7 @@ $("faceAnchorAutoFromCurrentBtn").addEventListener("click", () => {
   if (!imageData){ alert("先に入力画像を選んでください"); return; }
   rememberAutoAnchor(imageData, "manual", newAnchorOriginKey("manual"));
 });
-$("faceAnchorAutoClearBtn").addEventListener("click", async () => {
-  faceAnchorAuto = null;
-  updateFaceAnchorStatus();
-  try{ await idbTx("readwrite", store => store.delete("faceAnchorAuto"), IDB_IMAGE_STORE); }catch(e){}
-});
+$("faceAnchorAutoClearBtn").addEventListener("click", () => { clearAutoAnchor(); });
 
 
 // ---------- 解像度・秒数・モード ----------
@@ -4141,7 +4172,9 @@ function loadVideoMeta(blob){
     video.muted = true; video.playsInline = true; video.preload = "auto";
     const url = URL.createObjectURL(blob);
     const timer = setTimeout(() => { URL.revokeObjectURL(url); reject(new Error("動画の読み込みがタイムアウトしました")); }, 20000);
-    video.onloadedmetadata = () => { clearTimeout(timer); resolve({ video, url }); };
+    // loadedmetadataだけではフレーム未描画で真っ黒になることがあるため、
+    // 最初のフレームデータが来るloadeddata（readyState>=2）まで待つ
+    video.onloadeddata = () => { clearTimeout(timer); resolve({ video, url }); };
     video.onerror = () => { clearTimeout(timer); URL.revokeObjectURL(url); reject(new Error("動画を読み込めませんでした")); };
     video.src = url;
   });
@@ -4157,33 +4190,82 @@ async function videoDuration(video){
   });
   return isFinite(video.duration) ? video.duration : 0;
 }
+function canvasIsNearBlack(canvas){
+  try{
+    const ctx = canvas.getContext("2d");
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let sum = 0, max = 0, n = 0;
+    const step = Math.max(1, Math.floor(data.length / 4 / 4096)) * 4;
+    for (let i = 0; i < data.length; i += step){
+      const lum = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      sum += lum; if (lum > max) max = lum; n++;
+    }
+    return n > 0 && (sum / n) < 5 && max < 24;
+  }catch(e){ return false; }
+}
+function seekVideoTo(video, t){
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { cleanup(); reject(new Error("フレームへの移動がタイムアウトしました")); }, 10000);
+    const cleanup = () => {
+      clearTimeout(timer);
+      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("error", onError);
+    };
+    const onSeeked = () => { cleanup(); resolve(); };
+    const onError = () => { cleanup(); reject(new Error("フレームを取得できませんでした")); };
+    video.addEventListener("seeked", onSeeked);
+    video.addEventListener("error", onError);
+    // 既にその位置にいる場合（特に0秒）はseekedが発火しないことがある
+    if (Math.abs(video.currentTime - t) < 0.01 && video.readyState >= 2){ cleanup(); resolve(); return; }
+    video.currentTime = t;
+  });
+}
+// seeked直後はフレームがまだ画面に提示されておらず、canvasに描くと
+// 真っ黒になることがある（Android Chrome等）。提示完了を待ってから描く。
+async function waitFramePresented(video){
+  try{ await video.play(); }catch(e){ /* 自動再生不可でも描画を試す */ }
+  await new Promise(res => {
+    let done = false;
+    const finish = () => { if (!done){ done = true; res(); } };
+    if (typeof video.requestVideoFrameCallback === "function")
+      video.requestVideoFrameCallback(() => finish());
+    setTimeout(finish, 350);
+  });
+  try{ video.pause(); }catch(e){}
+}
 async function extractFrameAt(blob, atSec){
   const { video, url } = await loadVideoMeta(blob);
   try{
     const duration = await videoDuration(video);
     if (!duration) throw new Error("動画の長さを取得できませんでした");
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("フレームへの移動がタイムアウトしました")), 10000);
-      video.onseeked = () => { clearTimeout(timer); resolve(); };
-      video.onerror = () => { clearTimeout(timer); reject(new Error("フレームを取得できませんでした")); };
-      video.currentTime = Math.max(0, Math.min(atSec != null ? atSec : duration - 0.05, duration - 0.05));
-    });
-    const vw = video.videoWidth || 480, vh = video.videoHeight || 832;
-    const scale = Math.min(1, 1024 / Math.max(vw, vh));
-    const w = Math.round(vw * scale), h = Math.round(vh * scale);
-    const c = document.createElement("canvas"); c.width = w; c.height = h;
-    c.getContext("2d").drawImage(video, 0, 0, w, h);
-    const dataUrl = c.toDataURL("image/jpeg", 0.9);
-    const tc = document.createElement("canvas");
-    const ts = 96 / Math.max(w, h);
-    tc.width = Math.max(1, Math.round(w * ts)); tc.height = Math.max(1, Math.round(h * ts));
-    tc.getContext("2d").drawImage(c, 0, 0, tc.width, tc.height);
-    return { dataUrl, w, h, thumb: tc.toDataURL("image/jpeg", 0.7) };
+    const target = Math.max(0, Math.min(atSec != null ? atSec : duration - 0.05, duration - 0.05));
+    // 真っ黒だったら少しずらして再取得する（先頭の黒フレーム・未描画対策。
+    // 最終フレーム指定のときは少し手前へずらす）
+    const dir = atSec == null ? -1 : 1;
+    let result = null;
+    for (const off of [0, 0.08, 0.2, 0.45]){
+      const t = Math.max(0, Math.min(target + dir * off, duration - 0.05));
+      await seekVideoTo(video, t);
+      await waitFramePresented(video);
+      const vw = video.videoWidth || 480, vh = video.videoHeight || 832;
+      const scale = Math.min(1, 1024 / Math.max(vw, vh));
+      const w = Math.round(vw * scale), h = Math.round(vh * scale);
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      c.getContext("2d").drawImage(video, 0, 0, w, h);
+      const tc = document.createElement("canvas");
+      const ts = 96 / Math.max(w, h);
+      tc.width = Math.max(1, Math.round(w * ts)); tc.height = Math.max(1, Math.round(h * ts));
+      tc.getContext("2d").drawImage(c, 0, 0, tc.width, tc.height);
+      result = { dataUrl: c.toDataURL("image/jpeg", 0.9), w, h,
+        thumb: tc.toDataURL("image/jpeg", 0.7), isBlack: canvasIsNearBlack(c) };
+      if (!result.isBlack) break;
+    }
+    return result;
   }finally{
+    try{ video.pause(); }catch(e){}
     URL.revokeObjectURL(url);
   }
 }
-
 async function extractLastFrame(blob){ return extractFrameAt(blob, null); }
 
 // フレーム選択UI（顔が綺麗なフレームを選んで続き生成できる）
